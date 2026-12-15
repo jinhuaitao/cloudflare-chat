@@ -28,13 +28,39 @@ async function readUpstreamMessage(resp, onDelta) {
   let sawSSE = false;
   let sawToolCalls = false;  // 一旦出现工具调用（含 DSML 标记），这一步的后续正文不再外发
   let dsmlScanFrom = 0;      // DSML 标记的增量扫描位置（旧版每个分片都重扫全文，长回复是 O(n²)）
-  let emitChain = Promise.resolve();
+  // v7.46.0：增量派发改用「同步排空 + 异步等待」队列。
+  // 旧版每个 token 都链一个 Promise（emitChain = emitChain.then(...).catch(...)），
+  // 2000 字的回答就是 4000 个 Promise 与闭包分配，纯为保序付 GC 成本。
+  // 现在：onDelta 同步返回时在当前调用栈直接派发（0 Promise）；只有它返回 thenable
+  // （例如 Web 端异步写流）时才等待，后续增量继续排队，顺序仍然严格保持。
+  const emitQueue = [];      // 扁平存放 [text, kind, text, kind, ...]，少一半对象分配
+  let emitActive = false;
+  let emitWait = null;
+
+  const pumpEmits = () => {
+    while (emitQueue.length) {
+      const text = emitQueue.shift();
+      const kind = emitQueue.shift();
+      let r;
+      try { r = onDelta(text, kind); } catch (e) { continue; }
+      if (r && typeof r.then === 'function') {
+        emitActive = true;
+        emitWait = Promise.resolve(r).catch(() => {}).then(() => {
+          emitWait = null;
+          emitActive = false;
+          pumpEmits();
+        });
+        return;
+      }
+    }
+  };
 
   const emit = (text, kind) => {
     if (!text) return;
     if (kind === 'content') forwarded = true;
     if (typeof onDelta !== 'function') return;
-    emitChain = emitChain.then(() => onDelta(text, kind)).catch(() => {});
+    emitQueue.push(text, kind);
+    if (!emitActive) pumpEmits();
   };
 
   // 返回 true 表示遇到 [DONE]，可以停止读取
@@ -109,7 +135,8 @@ async function readUpstreamMessage(resp, onDelta) {
   if (buffer.trim()) {
     try { consumeLine(buffer); } catch (e) { if (e && e.name === 'UpstreamSSEError') throw e; }
   }
-  try { await emitChain; } catch (e) {}
+  // 排空剩余增量：同步 onDelta 已当场派发完；异步 onDelta 可能还有排队项在等
+  while (emitWait) { try { await emitWait; } catch (e) {} }
 
   if (!sawSSE) {
     try {

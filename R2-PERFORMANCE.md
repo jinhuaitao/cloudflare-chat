@@ -365,3 +365,18 @@
 | 知识库正文倒排索引（保存时落 token → 文件） | 冷检索 N 读 → 命中篇数读 | 索引一致性与体积需要额外设计，当前并发 10 + 300s 缓存已够用 |
 | `read_doc` 按字节范围读 | 20 万字文档翻页只读 8KB | 字符偏移与 UTF-8 字节偏移不等价，需要额外维护字节偏移表 |
 | 对话历史按轮分片（`tg_hist/<id>/<ts>`） | 避免整对象重写 | 读取要 list 分片，读写成本互换，需实测 |
+
+## 八、v7.46.0 请求链路与首页减负
+
+这一版不再改 R2 操作数，针对的是「每轮都在发生、但不在 R2 账面上」的 CPU、分配与传输开销：
+
+| 位置 | 旧开销 | 现在 | 验证 |
+| :--- | :--- | :--- | :--- |
+| `_worker.js` 首页 `GET /` | 每次请求对约 170KB HTML 做两次 `replaceAll`，重新分配约 500KB 字符串；响应无 `ETag`，SW 的 network-first 导航每次重下整页 | 整页按「版本号 + 模型下拉选项」缓存复用；下发 `ETag` + `Cache-Control: no-cache`，`If-None-Match`（含 `W/` 弱校验器）命中返回 304 空正文 | `perf.test.mjs`：二次请求正文一致、304 空正文、模型变化换 ETag |
+| `src/agent/upstream.js` 流式增量派发 | 每个 token 链一个 `Promise.then().catch()`，2000 字回答 ≈ 4000 个 Promise + 闭包 | 扁平队列同步排空：`onDelta` 同步返回时当场派发（0 Promise），返回 thenable 才等待并继续排队，顺序严格不变 | 同步回调零等待、同步抛错不阻断后续、异步回调同一时刻最多 1 个在飞 |
+| `src/memory/store.js` + `working/longterm/archive` | 每轮 `memoryLoad` 经 `wmGet` / `ltGet` / `arGet` 各自 `cloneSnap` 整份三层快照（三遍）；`ltGet` 返回前再 `cloneList` 一遍 | 新增内部只读快照 `memSnapshotShared`：三个投影各自构造全新对象返回，不再预拷整份快照；`ltGet` 的 `normalizeEntry` 本就产出新对象，去掉二次克隆 | 返回值修改不污染缓存；两次读取条目对象互不共享 |
+| `src/memory/layers.js` | `memNorm` / `memTokens` 纯函数无缓存，同一批 240 条记忆每轮被归一化/分词多遍 | 各加 2000 条上限的记忆化缓存（满即清空），返回值只读约定 | 同输入命中同一结果、不同输入互不影响 |
+| `src/memory/index.js` | `memoryLoad` 为 `ltTouch` 挑一遍 L2，`memoryPromptBlock` 渲染时又完整打一遍分 | 挑选结果挂在 `bundle.pickedL2`，同 query 直接复用；换 query 才重新打分 | 同 query 走复用分支、换 query 重新打分 |
+| `src/ui/head.js` | 4 个渲染阻塞 CDN 资源首次访问前才建立连接 | 增加 `preconnect` 到 `cdn.jsdelivr.net`，提前完成 DNS + TCP + TLS | 前端分片约束测试保持通过 |
+
+离线内存桶与请求桩下的结论只说明「少做了哪些重复工作」，不代表线上延迟百分比；首页 304 的实际收益取决于浏览器/Service Worker 的 HTTP 缓存是否按 `Cache-Control: no-cache` 正常回带 `If-None-Match`。

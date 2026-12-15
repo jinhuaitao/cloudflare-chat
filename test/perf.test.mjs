@@ -13,6 +13,12 @@ import { tgAgentChat, tgAgentRunLoop } from '../src/agent/loop.js';
 import { personaById } from '../src/agent/personas.js';
 import { toolWebFetch } from '../src/agent/tools-web.js';
 import { handleWebAgent } from '../src/web-agent.js';
+import { memTokens, memNorm } from '../src/memory/layers.js';
+import { memoryLoad, memoryPromptBlock } from '../src/memory/index.js';
+import { ltSave, ltGet } from '../src/memory/longterm.js';
+import { wmGet } from '../src/memory/working.js';
+import { arGet } from '../src/memory/archive.js';
+import { resetChannelConfigCache } from '../src/channel.js';
 
 const ENV = {
   API_URL_1: 'https://mock.local/v1/chat/completions',
@@ -527,4 +533,186 @@ test('收尾写入延后已接到 TG / 微信双端的四条回复路径', async
   assert.ok(wx.includes('WX_DIAG_ALWAYS_PERSIST_KINDS'), 'wechat：error/login 应保持立即落盘');
   // 回复分片复用 context_token，不再每片读一次 R2
   assert.ok(wx.includes('replyCtxToken === null'), 'wechat：回复分片未复用 context_token');
+});
+
+// ==================== v7.46.0 性能回归 ====================
+
+// 首页整页约 170KB：旧版每次 GET / 都重新 replaceAll 两遍且无 ETag，SW 的 network-first
+// 导航每次都要重下整页。现在缓存整页渲染结果，并用 ETag / 304 省掉重复传输。
+test('首页整页渲染缓存复用且 ETag 命中返回 304', async () => {
+  const { default: worker } = await import('../_worker.js');
+  resetChannelConfigCache();
+  const env = { API_URL_1: 'https://mock.local/v1/chat/completions', API_KEY_1: 'k1', MODEL_1: 'mock-model:Mock' };
+  const ctx = { waitUntil() {} };
+  const home = 'https://chat.example.com/';
+  try {
+    const r1 = await worker.fetch(new Request(home), env, ctx);
+    assert.equal(r1.status, 200);
+    const etag = r1.headers.get('ETag');
+    assert.ok(etag && etag.startsWith('"'), '首页必须带 ETag');
+    assert.equal(r1.headers.get('Cache-Control'), 'no-cache');
+    const html1 = await r1.text();
+    assert.ok(html1.includes('<option value="mock-model" selected>Mock</option>'));
+    assert.equal(html1.includes('{{MODEL_OPTIONS}}'), false, '模型下拉占位符必须已替换');
+    assert.equal(html1.includes('{{APP_VERSION}}'), false, '版本号占位符必须已替换');
+
+    // 再次访问（无 If-None-Match）：正文一致（走整页缓存）
+    const r2 = await worker.fetch(new Request(home), env, ctx);
+    assert.equal(r2.status, 200);
+    assert.equal(r2.headers.get('ETag'), etag);
+    assert.equal(await r2.text(), html1);
+
+    // 带上 If-None-Match → 304 空正文，省掉整页传输
+    const r3 = await worker.fetch(new Request(home, { headers: { 'If-None-Match': etag } }), env, ctx);
+    assert.equal(r3.status, 304);
+    assert.equal(await r3.text(), '');
+    assert.equal(r3.headers.get('ETag'), etag);
+    assert.equal(r3.headers.get('Cache-Control'), 'no-cache');
+
+    // Cloudflare 压缩后可能把强校验器弱化成 W/，同样要命中
+    const r4 = await worker.fetch(new Request(home, { headers: { 'If-None-Match': 'W/' + etag } }), env, ctx);
+    assert.equal(r4.status, 304);
+
+    // 模型列表变化：缓存键含下拉选项，必须重新渲染并给出新 ETag
+    resetChannelConfigCache();
+    const env2 = { ...env, MODEL_1: 'other-model:Other' };
+    const r5 = await worker.fetch(new Request(home, { headers: { 'If-None-Match': etag } }), env2, ctx);
+    assert.equal(r5.status, 200);
+    assert.notEqual(r5.headers.get('ETag'), etag);
+    assert.ok((await r5.text()).includes('<option value="other-model" selected>Other</option>'));
+  } finally {
+    resetChannelConfigCache();
+  }
+});
+
+function sseContentResponse(parts) {
+  const body = parts.map(t => 'data: ' + JSON.stringify({ choices: [{ delta: { content: t } }] }) + '\n\n').join('')
+    + 'data: [DONE]\n\n';
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+test('流式增量派发保序：同步回调零等待、异步回调严格串行', async () => {
+  // 同步回调：全部增量在 readUpstreamMessage 返回前就已按顺序收到
+  const seenSync = [];
+  const syncMsg = await readUpstreamMessage(sseContentResponse(['甲', '乙', '丙']), (t, k) => { seenSync.push(k + ':' + t); });
+  assert.deepEqual(seenSync, ['content:甲', 'content:乙', 'content:丙']);
+  assert.equal(syncMsg.content, '甲乙丙');
+
+  // 同步回调抛错不阻断后续增量
+  const seenThrow = [];
+  const throwMsg = await readUpstreamMessage(sseContentResponse(['x', 'y']), (t) => {
+    if (t === 'x') throw new Error('boom');
+    seenThrow.push(t);
+  });
+  assert.deepEqual(seenThrow, ['y']);
+  assert.equal(throwMsg.content, 'xy');
+
+  // 异步回调：前一个 Promise 未 resolve 前不得开始下一个增量（顺序不能乱）
+  const seenAsync = [];
+  let inflight = 0;
+  let maxInflight = 0;
+  const pending = [];
+  const done = readUpstreamMessage(sseContentResponse(['A', 'B', 'C']), (t) => {
+    inflight += 1;
+    maxInflight = Math.max(maxInflight, inflight);
+    return new Promise((resolve) => {
+      pending.push(() => { inflight -= 1; seenAsync.push(t); resolve(); });
+    });
+  });
+  try {
+    await flushMicrotasks();
+    assert.equal(pending.length, 1, '异步回调挂起时不得并行派发下一个增量');
+    pending.shift()();
+    await flushMicrotasks();
+    assert.equal(pending.length, 1);
+    pending.shift()();
+    await flushMicrotasks();
+    assert.equal(pending.length, 1);
+    pending.shift()();
+    const asyncMsg = await done;
+    assert.deepEqual(seenAsync, ['A', 'B', 'C']);
+    assert.equal(maxInflight, 1, '同一时刻最多只有一个异步回调在飞');
+    assert.equal(asyncMsg.content, 'ABC');
+  } finally {
+    while (pending.length) pending.shift()();
+    await done.catch(() => {});
+  }
+});
+
+test('memTokens / memNorm 记忆化结果稳定且返回缓存', () => {
+  const a = memTokens('北京今天天气怎么样');
+  const b = memTokens('北京今天天气怎么样');
+  assert.deepEqual(a, b);
+  assert.equal(a, b, '同一输入应命中缓存，不再重新分词');
+  assert.equal(memNorm('  我 养了 一只猫 '), '我养了一只猫');
+  assert.equal(memNorm('  我 养了 一只猫 '), memNorm('  我 养了 一只猫 '));
+  assert.notEqual(memTokens('北京今天天气怎么样'), memTokens('上海明天天气'));
+});
+
+function makePerfR2() {
+  const data = new Map();
+  const etags = new Map();
+  let seq = 0;
+  const bump = (key) => { seq += 1; etags.set(key, 'e' + seq); return etags.get(key); };
+  return {
+    data,
+    async get(key) {
+      if (!data.has(key)) return null;
+      const text = String(data.get(key));
+      return { key, size: text.length, etag: etags.get(key), text: async () => text };
+    },
+    async put(key, value, opts) {
+      if (opts && opts.onlyIf && ((opts.onlyIf.etagMatches && etags.get(key) !== opts.onlyIf.etagMatches)
+        || (opts.onlyIf.etagDoesNotMatch === '*' && data.has(key)))) return null;
+      data.set(key, String(value));
+      return { key, etag: bump(key) };
+    },
+    async delete(key) {
+      if (Array.isArray(key)) key.forEach(k => { data.delete(k); etags.delete(k); });
+      else { data.delete(key); etags.delete(key); }
+    },
+    async list() { return { objects: [], truncated: false }; },
+  };
+}
+
+test('memoryLoad 已挑好的 L2 随 bundle 复用，换 query 才重新打分', async () => {
+  const env = { R2: makePerfR2() };
+  const chatId = 'perf-mem-reuse';
+  await ltSave(env, chatId, '用户住在杭州');
+  await ltSave(env, chatId, '用户喜欢手冲咖啡');
+
+  const bundle = await memoryLoad(env, chatId, '杭州');
+  assert.equal(bundle.pickedL2.length, 2, 'L2 挑选结果应挂在 bundle 上');
+  assert.ok(bundle.pickedL2[0].fact.includes('杭州'), '相关条目应排在前面');
+
+  // 同 query：直接复用 pickedL2，不再重算（手动换掉 pickedL2 即可观测到确实走了复用分支）
+  const marker = [{ fact: '复用标记', kind: 'fact', weight: 3, ts: 1 }];
+  const reused = memoryPromptBlock({ ...bundle, pickedL2: marker }, '杭州');
+  assert.ok(reused.includes('复用标记'), '同 query 应复用 bundle.pickedL2');
+  assert.ok(!reused.includes('手冲咖啡'), '不应重新挑出未被 pickedL2 选中的条目');
+
+  // 换 query：重新打分
+  const fresh = memoryPromptBlock({ ...bundle, pickedL2: marker }, '咖啡');
+  assert.ok(fresh.includes('用户喜欢手冲咖啡'), 'query 变化时必须重新打分');
+  assert.ok(!fresh.includes('复用标记'));
+});
+
+test('记忆投影返回独立对象，不因只读快照而共享缓存引用', async () => {
+  const env = { R2: makePerfR2() };
+  const chatId = 'perf-mem-isolation';
+  await ltSave(env, chatId, '用户住在杭州');
+
+  const a1 = await ltGet(env, chatId);
+  const a2 = await ltGet(env, chatId);
+  assert.notEqual(a1[0], a2[0], '两次读取不得返回同一个条目对象');
+  a1[0].fact = '被外部改掉';
+  assert.equal((await ltGet(env, chatId))[0].fact, '用户住在杭州', '修改返回值不得污染缓存快照');
+
+  const wm = await wmGet(env, chatId);
+  wm.items.push({ t: '外部写入', g: '', ts: 1 });
+  assert.equal((await wmGet(env, chatId)).items.length, 0, 'L1 返回值不得污染缓存快照');
+
+  const ar = await arGet(env, chatId);
+  ar.items.push({ type: 'session', text: '外部写入', ts: 1 });
+  assert.equal((await arGet(env, chatId)).items.length, 0, 'L3 返回值不得污染缓存快照');
 });

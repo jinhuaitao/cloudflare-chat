@@ -17,6 +17,8 @@ export default `<!DOCTYPE html>
   <meta name="application-name" content="Cloudflare-Chat">
   <link rel="icon" type="image/png" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
+  <!-- 提前建立到 CDN 的连接（DNS + TCP + TLS），下面 4 个渲染阻塞资源少等一次握手 -->
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
   
   <script src="https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>

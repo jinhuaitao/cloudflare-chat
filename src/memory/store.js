@@ -156,6 +156,14 @@ export async function memSnapshot(env, chatId) {
   return cloneSnap(entry.snap);
 }
 
+// v7.46.0：内部只读快照（不拷贝）。wmGet / ltGet / arGet 三个投影都只读快照并各自
+// 构造全新对象返回，旧版却各自先 cloneSnap 整个三层快照 —— 一轮对话白拷三遍
+// （L2 在 ltGet 里还二次 clone）。这里直接交出缓存快照，调用方**不得修改返回值**。
+export async function memSnapshotShared(env, chatId) {
+  const entry = await loadShared(env, memSafeId(chatId));
+  return entry.snap;
+}
+
 async function mutateNow(env, chatId, mutator) {
   let entry = await loadShared(env, chatId);
   for (let round = 0; round < CAS_ROUNDS; round++) {
