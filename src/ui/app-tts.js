@@ -37,13 +37,15 @@ export default `  // ===== 语音朗读（Web Speech API，浏览器原生，无
     }
   }
 
-  // 点击后短暂换成「已完成」图标，让纯图标按钮有明确反馈
-  function flashIcon(btn, doneIcon, backIcon) {
-    btn.innerHTML = doneIcon;
+  // 点击后短暂换成「已完成」图标，让按钮有明确反馈。
+  // v7.49.0：按钮带文字标签时一并切换文案（复制 → 已复制 → 复制）。
+  function flashIcon(btn, doneIcon, backIcon, doneLabel, backLabel) {
+    const hasLabel = !!btn.querySelector('.act-label');
+    btn.innerHTML = doneIcon + (hasLabel ? '<span class="act-label">' + (doneLabel || '') + '</span>' : '');
     btn.classList.add('done');
     clearTimeout(btn.__flashTimer);
     btn.__flashTimer = setTimeout(function () {
-      btn.innerHTML = backIcon;
+      btn.innerHTML = backIcon + (hasLabel ? '<span class="act-label">' + (backLabel || '') + '</span>' : '');
       btn.classList.remove('done');
     }, 1300);
   }
@@ -75,6 +77,8 @@ ${CONTAINS_CJK_SRC}
       activeSpeakBtn.classList.remove('speaking');
       activeSpeakBtn.title = '朗读这条回复';
       activeSpeakBtn.setAttribute('aria-label', '朗读这条回复');
+      const lbl = activeSpeakBtn.querySelector('.act-label');
+      if (lbl) lbl.textContent = '朗读';
       activeSpeakBtn = null;
     }
   }
@@ -102,6 +106,8 @@ ${CONTAINS_CJK_SRC}
         btn.classList.remove('speaking');
         btn.title = '朗读这条回复';
         btn.setAttribute('aria-label', '朗读这条回复');
+        const lbl = btn.querySelector('.act-label');
+        if (lbl) lbl.textContent = '朗读';
         activeSpeakBtn = null;
       }
     };
@@ -112,6 +118,8 @@ ${CONTAINS_CJK_SRC}
     btn.classList.add('speaking');
     btn.title = '停止朗读';
     btn.setAttribute('aria-label', '停止朗读');
+    const spLabel = btn.querySelector('.act-label');
+    if (spLabel) spLabel.textContent = '停止朗读';
 
     window.speechSynthesis.speak(utter);
   }

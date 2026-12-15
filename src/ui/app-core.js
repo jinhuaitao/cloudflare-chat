@@ -20,7 +20,8 @@ export default `<script>
       return escapeHtml(mdText || '').split('\\n').join('<br>');
     }
     try {
-      if (window.DOMPurify && window.DOMPurify.sanitize) return window.DOMPurify.sanitize(raw);
+      // v7.49.0：放行 target 属性，外链才能在新标签页打开（DOMPurify 默认会剥掉 target）
+      if (window.DOMPurify && window.DOMPurify.sanitize) return window.DOMPurify.sanitize(raw, { ADD_ATTR: ['target'] });
     } catch (e) {}
     var tmp = document.createElement('div');
     tmp.innerHTML = raw;
@@ -56,6 +57,16 @@ export default `<script>
                '</div>' +
                '<pre><code class="hljs ' + (language || '') + '">' + highlightedCode + '</code></pre>' +
              '</div>';
+    };
+
+    // v7.49.0：回复排版增强——表格外包一层可横向滚动的圆角容器（圆角/边框不被宽表撑破）；
+    // 外链统一在新标签页打开（配合 a[target="_blank"] 的 ↗ 角标）。
+    renderer.table = function(header, body) {
+      return '<div class="table-wrap"><table><thead>' + header + '</thead><tbody>' + body + '</tbody></table></div>';
+    };
+    renderer.link = function(href, title, text) {
+      var safeTitle = title ? ' title="' + String(title).replace(/"/g, '&quot;') + '"' : '';
+      return '<a href="' + String(href || '') + '"' + safeTitle + ' target="_blank" rel="noopener noreferrer">' + text + '</a>';
     };
 
     marked.setOptions({ breaks: true, renderer: renderer });

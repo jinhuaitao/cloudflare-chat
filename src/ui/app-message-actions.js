@@ -29,13 +29,14 @@ export default `  // 给消息挂上操作按钮：朗读（仅 AI）/ 复制（
     }
 
     // 朗读：只给 AI 消息（自己说的话没必要朗读）
+    // v7.49.0：操作按钮改为「图标 + 文字」胶囊，回复底部更完整、功能一眼可见
     if (!isUser && !actions.querySelector('.speak-btn')) {
       const sp = document.createElement('button');
       sp.className = 'speak-btn';
       sp.type = 'button';
       sp.title = '朗读这条回复';
       sp.setAttribute('aria-label', '朗读这条回复');
-      sp.innerHTML = SPEAK_ICON;
+      sp.innerHTML = SPEAK_ICON + '<span class="act-label">朗读</span>';
       sp.addEventListener('click', () => toggleSpeak(sp, bubble));
       actions.appendChild(sp);
     }
@@ -48,11 +49,11 @@ export default `  // 给消息挂上操作按钮：朗读（仅 AI）/ 复制（
       cp.title = '复制这条消息';
       cp.setAttribute('aria-label', '复制这条消息');
       cp.dataset.action = 'copy-msg';
-      cp.innerHTML = COPY_ICON;
+      cp.innerHTML = COPY_ICON + '<span class="act-label">复制</span>';
       cp.addEventListener('click', async () => {
         const raw = bubble.__rawText;
         const ok = await copyText(raw != null && raw !== '' ? raw : getBubbleText(bubble));
-        if (ok) flashIcon(cp, CHECK_ICON, COPY_ICON);
+        if (ok) flashIcon(cp, CHECK_ICON, COPY_ICON, '已复制', '复制');
       });
       actions.appendChild(cp);
     }
@@ -78,7 +79,7 @@ export default `  // 给消息挂上操作按钮：朗读（仅 AI）/ 复制（
         rg.title = '重新生成这条回复';
         rg.setAttribute('aria-label', '重新生成');
         rg.dataset.action = 'regen';
-        rg.innerHTML = REGEN_ICON;
+        rg.innerHTML = REGEN_ICON + '<span class="act-label">重新生成</span>';
         rg.addEventListener('click', () => regenerate());
         let actions = bubble.querySelector('.msg-actions');
         if (!actions) {
