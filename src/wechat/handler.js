@@ -589,7 +589,10 @@ async function loadAllKbDocsForSync(env) {
     const reg = await kbGetRegistry(env);
     if (!Array.isArray(reg) || !reg.length) return [];
     return await mapLimit(reg.slice(0, 30), 10, async (entry) => {
-      const text = (await kbReadDocTextCached(env, KB_DOCS_PREFIX + entry.file)) || '';
+      // v7.48.0：把注册表的 updated_at 一并作为缓存版本号传入。
+      // 旧版不传 → 缓存项 at=''；之后 read_doc / 全文检索带 updated_at 校验时必然不匹配，
+      // 刚被同步预热的正文缓存会被当成过期丢掉、再回源 GET 一次。传对版本号后可直接命中。
+      const text = (await kbReadDocTextCached(env, KB_DOCS_PREFIX + entry.file, entry.updated_at)) || '';
       const cleanBody = text.replace(/^---[\s\S]*?---\s*/, '').trim();
       return {
         file: entry.file,
@@ -649,7 +652,10 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
     ? `id:${parsed.msgId}`
     : `hash:${userId}:${contextToken.slice(-24)}:${(parsed.text || '').slice(0, 48)}`;
   const isDuplicate = await markWxMsgSeen(env, dedupKey, ctx);
-  if (ctxPersist) await ctxPersist;
+  // v7.48.0：context_token 的 R2 落盘不再挡在消息处理关键路径上。
+  // 缓存（wxContextTokens）在 saveWxContextToken 里已同步更新，本实例后续读取照常命中；
+  // 有 ctx 时把 2 个 PUT 挂 waitUntil 后台写，没有 ctx（测试/直接调用）仍等待，语义不变。
+  if (ctxPersist) await deferOrAwait(ctx, ctxPersist);
   if (isDuplicate) {
     return { skipped: true, reason: 'duplicate' };
   }
@@ -1637,14 +1643,21 @@ async function runWechatPollCycle(env, opts) {
       totalReceived += msgs.length;
 
       if (msgs.length > 0) {
+        // v7.48.0：整批消息的 context_token 并行落盘并移出关键路径。
+        // 旧版对每条消息串行 await saveWxContextToken（每条 2 个 R2 PUT）：
+        // 一次轮询收到 3 条消息就要先串行等 3 个写往返才开始处理第一条。
+        // 缓存已在 saveWxContextToken 内同步更新；有 ctx 时挂 waitUntil 后台写，
+        // 没有 ctx（测试/直接调用）则并行等待（1 个往返而不是 N 个）。
+        const tokenTasks = [];
         for (const rawM of msgs) {
           try {
             const p = extractWechatMessageContent(rawM);
             if (p && p.isUserMsg && p.fromUserId && p.contextToken) {
-              await saveWxContextToken(env, p.fromUserId, p.contextToken);
+              tokenTasks.push(saveWxContextToken(env, p.fromUserId, p.contextToken).catch(() => {}));
             }
           } catch (e) {}
         }
+        if (tokenTasks.length) await deferOrAwait(opts.ctx, tokenTasks);
         pendingMsgs.push(...msgs);
         break;
       }

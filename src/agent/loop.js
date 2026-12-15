@@ -32,7 +32,7 @@
 // 6) 断点续做保留只读权限位：恢复后不会突然多出写入工具；
 // 7) 进度文案带步数与耗时，长任务可感知。
 
-import { buildAIRequest } from '../channel.js';
+import { buildAIRequest, probeAIChannel } from '../channel.js';
 import { runImageRequest } from '../image-task.js';
 import { parseDSMLToolCalls, stripDSMLBlocks } from './dsml.js';
 import { truncateToolResult, readErrorBody, parseToolArguments, toolCallSignature,
@@ -177,13 +177,16 @@ async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTool
   // 生图模型直通：文生图通道（含 ModelScope 异步任务）不应进 ReAct 循环当对话用，
   // 否则 POST 只返回 task_id / data[]，被解析成空内容 → 「连续两次没有返回有效内容」。
   // 这里在加载记忆/知识库之前就探测并短路，走统一的生图请求分支。
-  const imageProbe = buildAIRequest(env, targetModelId, [{ role: 'user', content: query }], false);
+  // v7.48.0：探测改用 probeAIChannel，文本对话不再为预判多构建一份完整 payload。
+  const imageProbe = probeAIChannel(env, targetModelId);
   if (imageProbe && !imageProbe.error && imageProbe.isImageAPI) {
     try {
       if (typeof onProgress === 'function') {
         Promise.resolve(onProgress('🎨 正在生成图片，请稍候…', true)).catch(() => {});
       }
-      const imageResult = await runImageRequest({ cfg: imageProbe, env });
+      const imageCfg = buildAIRequest(env, targetModelId, [{ role: 'user', content: query }], false);
+      if (imageCfg.error) return { error: imageCfg.error };
+      const imageResult = await runImageRequest({ cfg: imageCfg, env });
       const text = imageResult.url
         ? '[🖼️ 点击查看生成的图片](' + imageResult.url + ')'
         : (imageResult.text || ('⚠️ ' + (imageResult.error || '图片生成失败')));
@@ -201,12 +204,16 @@ async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTool
   // v7.22.0 自我进化：overlay 与记忆/注册表/人格并行加载，180 秒缓存，
   // 抖动时回落为「无 overlay」（行为与旧版一致），绝不拖住首字。
   const [memoryBundle, kbDocs, savedPersona, evolveConfig] = await Promise.all([
-    withTimeout(memoryLoad(env, chatId, query, { readOnly: kbReadOnly }), r2BudgetMs, null),
+    // v7.48.0：把 workingMemory 一并传下去——只读端（Web）默认不写 L1 时，
+    // memoryLoad 直接跳过全部记忆 R2 读取（新会话首条消息省 1 次主键 GET + 5 次旧键探测 GET）。
+    withTimeout(memoryLoad(env, chatId, query, { readOnly: kbReadOnly, workingMemory: opts && opts.workingMemory }), r2BudgetMs, null),
     withTimeout(kbGetRegistry(env), r2BudgetMs, null),
     // 显式人格沿用 truthy 语义：既然不会用存档，就不发起可能阻塞的 R2 读取。
     (opts && opts.persona) ? Promise.resolve(opts.persona)
       : withTimeout(agentGetPersona(env, chatId), r2BudgetMs, 'auto'),
-    withTimeout(loadEvolveConfig(env), r2BudgetMs, null),
+    // v7.48.0：EVO_ENABLED=0 时 overlay 恒为空，没必要再读提案文件。
+    (env && env.EVO_ENABLED === '0') ? Promise.resolve(null)
+      : withTimeout(loadEvolveConfig(env), r2BudgetMs, null),
   ]);
   // v7.23.0 灰度：按 chatId 稳定分组，evolve 组走 overlay，control 组
   // 走原配置；两组都记观测，周期报告才能对比 overlay 的真实效果。

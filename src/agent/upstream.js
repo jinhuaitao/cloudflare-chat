@@ -59,6 +59,21 @@ async function readUpstreamMessage(resp, onDelta) {
     if (!text) return;
     if (kind === 'content') forwarded = true;
     if (typeof onDelta !== 'function') return;
+    // v7.48.0：空闲快路径。队列为空且没有在飞的异步回调时，同步回调当场派发，
+    // 不再 push + shift 一次数组（旧版每个 token 都要进队出队，哪怕回调是同步的）。
+    if (!emitActive && emitQueue.length === 0) {
+      let r;
+      try { r = onDelta(text, kind); } catch (e) { return; }
+      if (r && typeof r.then === 'function') {
+        emitActive = true;
+        emitWait = Promise.resolve(r).catch(() => {}).then(() => {
+          emitWait = null;
+          emitActive = false;
+          pumpEmits();
+        });
+      }
+      return;
+    }
     emitQueue.push(text, kind);
     if (!emitActive) pumpEmits();
   };

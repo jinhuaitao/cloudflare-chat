@@ -40,6 +40,9 @@ async function handleWebAgent(env, body, ctx) {
         try { controller.enqueue(encoder.encode('data: [DONE]\n\n')); } catch (e) {}
         try { controller.close(); } catch (e) {}
       };
+      // v7.48.0：首字节立即下发一条 SSE 注释，响应头不必等到第一段进度/正文才写出，
+      // 浏览器的 fetch() 更早 resolve、更早进入读流状态（也便于中间代理识别这是流式响应）。
+      try { controller.enqueue(encoder.encode(': connected\n\n')); } catch (e) {}
       // 保活心跳：每 15 秒发一个以 ':' 开头的 SSE 注释行
       const ka = setInterval(() => {
         try { controller.enqueue(encoder.encode(': keep-alive ' + Date.now() + '\n\n')); } catch (e) {}
@@ -48,15 +51,27 @@ async function handleWebAgent(env, body, ctx) {
       // 旧版每个 token 都单独 enqueue 一个 SSE 事件，2000 字回答就是 2000 个包 + 2000 次
       // JSON.stringify / UTF-8 编码 / 浏览器解析，手机端会明显掉帧。
       // 现在按「160 字符 或 60ms」聚合，首字仍然立即发出，后续合批推送，前端观感不变但开销降一个量级。
+      // v7.48.0：60ms 的「或」由定时器兜底。旧版只在下一个增量到达时才检查时间，
+      // 模型中途停顿（思考/换步）时已到达的尾巴会滞留在服务端缓冲里，直到下一个 token 或流结束才显示。
       let bufContent = '';
       let bufReasoning = '';
       let lastFlushAt = 0;
       let sentAnyDelta = false;
+      let flushTimer = null;
+      const clearFlushTimer = () => {
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+      };
       const flushDelta = (force) => {
-        if (!bufContent && !bufReasoning) return;
+        if (!bufContent && !bufReasoning) { clearFlushTimer(); return; }
         const now = Date.now();
         const size = bufContent.length + bufReasoning.length;
-        if (!force && sentAnyDelta && size < 160 && now - lastFlushAt < 60) return;
+        if (!force && sentAnyDelta && size < 160 && now - lastFlushAt < 60) {
+          if (!flushTimer) {
+            flushTimer = setTimeout(() => { flushTimer = null; flushDelta(true); }, 60);
+          }
+          return;
+        }
+        clearFlushTimer();
         if (bufReasoning) { send({ choices: [{ delta: { reasoning_content: bufReasoning } }] }); bufReasoning = ''; }
         if (bufContent) { send({ choices: [{ delta: { content: bufContent } }] }); bufContent = ''; }
         lastFlushAt = now;
@@ -73,15 +88,19 @@ async function handleWebAgent(env, body, ctx) {
         // v7.10.0：L1 工作记忆默认不写。L1 按会话（web_<sid>）隔离，不涉及全局知识库，
         // 但公开网页每轮都往 R2 写一次没有收益；需要网页端也保留会话脉络时设 WEB_WORKING_MEMORY=1。
         workingMemory: env.WEB_WORKING_MEMORY === '1',
-        onDelta: async (text, kind) => {
+        // v7.48.0：onDelta / onReset 改为同步函数。
+        // 旧版写成 async，每次都返回 Promise —— readUpstreamMessage 的零 Promise 快路径
+        // （v7.46.0）因此永远走不到，每个 token 仍然分配 Promise 并等一轮微任务才能派发下一个增量。
+        // 这里只做字符串拼接与批量 enqueue，本身没有异步操作，同步返回即可。
+        onDelta: (text, kind) => {
           if (kind === 'reasoning') bufReasoning += text;
           else bufContent += text;
           flushDelta(false);
         },
-        onReset: async () => { bufContent = ''; bufReasoning = ''; send({ agent_reset: true }); }
+        onReset: () => { clearFlushTimer(); bufContent = ''; bufReasoning = ''; send({ agent_reset: true }); }
       };
       try {
-        const onProgress = async (text) => { send({ agent_progress: String(text).slice(0, 500) }); };
+        const onProgress = (text) => { send({ agent_progress: String(text).slice(0, 500) }); };
         let r = await tgAgentChat(env, noOpTgApi, webChatId, targetModelId, history, true, onProgress, webOpts);
         if (r.fallback) r = await tgAgentChat(env, noOpTgApi, webChatId, targetModelId, history, false, onProgress, webOpts);
         // 本轮由哪位专家处理：正文流式推完后进度条会收起，补一条可留存的摘要，
@@ -113,6 +132,7 @@ async function handleWebAgent(env, body, ctx) {
         send({ agent_error: '⚠️ Agent 执行出错：' + (e && e.message ? e.message : String(e)) });
       } finally {
         clearInterval(ka);
+        clearFlushTimer();
         // 把最后不足一批的残留推完，否则回答结尾会少几个字
         try { flushDelta(true); } catch (e) {}
       }

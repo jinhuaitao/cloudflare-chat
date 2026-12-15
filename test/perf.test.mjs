@@ -887,3 +887,275 @@ test('微信去重落盘同样走后台队列', async () => {
   assert.ok(tg.includes('deferOrAwait(ctx, persistDedupWindow(env, fresh))'), 'TG 去重写入未走 deferOrAwait');
   assert.ok(tg.includes('await persistDedupWindow(env, fresh)'), 'TG 失败回滚未等待前序落盘链');
 });
+
+// ==================== v7.48.0 回复速度与读写续作 ====================
+
+test('Web 端流式：首字节立即写出 SSE 注释，尾增量由定时器兜底下发', async () => {
+  const original = globalThis.fetch;
+  const enc = new TextEncoder();
+  let streamCtrl = null;
+  const stream = new ReadableStream({ start(c) { streamCtrl = c; } });
+  globalThis.fetch = async () => new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  try {
+    const res = await handleWebAgent(ENV, {
+      model: 'mock-model',
+      session_id: 'perf-flush-timer',
+      messages: [{ role: 'user', content: '你好' }],
+    });
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    const t0 = Date.now();
+    let all = '';
+    let tailAt = -1;
+    let closedAt = -1;
+    const pump = (async () => {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) { closedAt = Date.now() - t0; break; }
+        const chunk = dec.decode(value, { stream: true });
+        all += chunk;
+        if (tailAt < 0 && chunk.includes('尾增量')) tailAt = Date.now() - t0;
+      }
+    })();
+    // 首段立即下发（首字不缓冲），随后只来一小段增量，然后上游停顿一段时间不结束流
+    streamCtrl.enqueue(enc.encode('data: ' + JSON.stringify({ choices: [{ delta: { content: '首段' } }] }) + '\n\n'));
+    await new Promise(r => setTimeout(r, 25));
+    streamCtrl.enqueue(enc.encode('data: ' + JSON.stringify({ choices: [{ delta: { content: '尾增量' } }] }) + '\n\n'));
+    await new Promise(r => setTimeout(r, 300));
+    streamCtrl.enqueue(enc.encode('data: [DONE]\n\n'));
+    streamCtrl.close();
+    await pump;
+    assert.ok(all.startsWith(': connected'), '响应体应先写出 SSE 注释，让 fetch 尽早 resolve');
+    assert.ok(all.includes('首段'), '首段正文不能丢');
+    assert.ok(tailAt >= 0, '尾增量应已下发');
+    assert.ok(closedAt - tailAt >= 80,
+      '尾增量必须在流结束前由 60ms 定时器下发，而不是等到下一个增量/流关闭（尾增量比流关闭早 ' + (closedAt - tailAt) + 'ms）');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('Web 端 onDelta 为同步回调，走上游增量零 Promise 快路径', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/web-agent.js', import.meta.url), 'utf8');
+  assert.equal(src.includes('onDelta: async'), false, 'async 回调会让每个 token 都分配 Promise，零 Promise 快路径失效');
+  assert.ok(src.includes('onDelta: (text, kind) => {'), 'onDelta 应为同步函数');
+  assert.ok(src.includes('flushTimer = setTimeout('), '缺少尾增量定时 flush');
+});
+
+test('probeAIChannel 轻量探测通道类型，与 buildAIRequest 判定一致', async () => {
+  const { probeAIChannel, buildAIRequest } = await import('../src/channel.js');
+  resetChannelConfigCache();
+  try {
+    const textEnv = { API_URL_1: 'https://a.com/v1/chat/completions', API_KEY_1: 'k', MODEL_1: 'm:模型' };
+    const probe = probeAIChannel(textEnv, 'm');
+    assert.equal(probe.error, undefined);
+    assert.equal(probe.isImageAPI, false);
+    assert.equal(probe.apiUrl, 'https://a.com/v1/chat/completions');
+    assert.equal(probe.key, 'm');
+    assert.equal(buildAIRequest(textEnv, 'm', [{ role: 'user', content: 'hi' }], true).isImageAPI, false);
+
+    const imgEnv = { API_URL_1: 'https://img.com/v1/images/generations', API_KEY_1: 'k', MODEL_1: 'sensenova:文生图' };
+    resetChannelConfigCache();
+    assert.equal(probeAIChannel(imgEnv, 'sensenova').isImageAPI, true);
+    assert.equal(buildAIRequest(imgEnv, 'sensenova', [{ role: 'user', content: '一只猫' }], false).isImageAPI, true);
+
+    resetChannelConfigCache();
+    const err = probeAIChannel({}, 'x');
+    assert.match(err.error, /未配置任何可用模型/);
+  } finally {
+    resetChannelConfigCache();
+  }
+});
+
+test('/api/chat Agent 请求经轻量探测直接走 Web Agent 流式输出', async () => {
+  const { default: worker } = await import('../_worker.js');
+  resetChannelConfigCache();
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url) === ENV.API_URL_1) return sseResp([{ choices: [{ delta: { content: '路由正常' } }] }]);
+    throw new Error('unexpected fetch: ' + url);
+  };
+  try {
+    const env = { API_URL_1: ENV.API_URL_1, API_KEY_1: 'k1', MODEL_1: 'mock-model:Mock' };
+    const res = await worker.fetch(new Request('https://chat.example.com/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent: true, session_id: 'perf-route', messages: [{ role: 'user', content: '你好' }] }),
+    }), env, { waitUntil() {} });
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.ok(text.includes('路由正常'), text.slice(0, 200));
+  } finally {
+    globalThis.fetch = original;
+    resetChannelConfigCache();
+  }
+});
+
+test('Web 只读端默认不读工作记忆（0 次 mem3 GET），显式开启时仍读 L1', async () => {
+  const reads = [];
+  const r2 = {
+    async get(key) { reads.push(key); return null; },
+    async put() { return { etag: 'e1' }; },
+    async delete() {},
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const env = { ...ENV, EVO_ENABLED: '0', R2: r2 };
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => sseResp([{ choices: [{ delta: { content: '好的。' } }] }]);
+  try {
+    const r1 = await tgAgentChat(env, noopTgApi, 'web_perf_nomem', 'mock-model',
+      [{ role: 'user', content: '你好' }], true, null,
+      { kbReadOnly: true, workingMemory: false, persona: 'auto' });
+    assert.equal(r1.text, '好的。');
+    assert.equal(reads.filter(k => k.startsWith('kb/mem3/')).length, 0, '默认 Web 会话不应读取任何记忆对象');
+    assert.equal(reads.filter(k => k.startsWith('kb/evolve/')).length, 0, 'EVO_ENABLED=0 时不应读取进化提案');
+
+    // 显式开启工作记忆：恢复读取 L1（主键 + 旧键探测）
+    const reads2 = [];
+    const r2b = {
+      async get(key) { reads2.push(key); return null; },
+      async put() { return { etag: 'e1' }; },
+      async delete() {},
+      async list() { return { objects: [], truncated: false }; },
+    };
+    const env2 = { ...ENV, EVO_ENABLED: '0', WEB_WORKING_MEMORY: '1', R2: r2b };
+    const r2res = await tgAgentChat(env2, noopTgApi, 'web_perf_withmem', 'mock-model',
+      [{ role: 'user', content: '你好' }], true, null,
+      { kbReadOnly: true, workingMemory: true, persona: 'auto' });
+    assert.equal(r2res.text, '好的。');
+    assert.ok(reads2.some(k => k.startsWith('kb/mem3/')), '开启工作记忆后应读取记忆对象');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('ltSave：md 镜像与索引 CAS 并行在飞，重复记忆会清理孤儿镜像', async () => {
+  const { ltSave } = await import('../src/memory/longterm.js');
+  const data = new Map();
+  const etags = new Map();
+  let seq = 0;
+  let mdStarted = false;
+  let indexStarted = false;
+  let indexPutResolve = null;
+  const indexGate = new Promise(r => { indexPutResolve = r; });
+  const putOrder = [];
+  const r2 = {
+    async get(key) {
+      if (!data.has(key)) return null;
+      const text = String(data.get(key));
+      return { key, size: text.length, etag: etags.get(key), text: async () => text };
+    },
+    async put(key, value, opts) {
+      if (opts && opts.onlyIf && ((opts.onlyIf.etagMatches && etags.get(key) !== opts.onlyIf.etagMatches)
+        || (opts.onlyIf.etagDoesNotMatch === '*' && data.has(key)))) return null;
+      const isIndex = key.startsWith('kb/mem3/') && key.endsWith('.json');
+      if (isIndex) {
+        indexStarted = true;
+        putOrder.push('index');
+        await indexGate;
+      } else if (key.startsWith('kb/mem/')) {
+        mdStarted = true;
+        putOrder.push('md');
+      }
+      seq += 1;
+      etags.set(key, 'e' + seq);
+      data.set(key, String(value));
+      return { key, etag: etags.get(key) };
+    },
+    async delete(key) {
+      if (Array.isArray(key)) key.forEach(k => { data.delete(k); etags.delete(k); });
+      else { data.delete(key); etags.delete(key); }
+    },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const env = { R2: r2 };
+  const id = 'perf-lt-parallel';
+  const pending = ltSave(env, id, '用户喜欢手冲咖啡');
+  await flushMicrotasks();
+  assert.equal(mdStarted, true, 'md 镜像必须在索引 PUT 完成之前就已发出');
+  assert.equal(indexStarted, true, '索引 CAS PUT 应已发出');
+  indexPutResolve();
+  const msg = await pending;
+  assert.ok(msg.startsWith('已记住'), msg);
+  const mdKeys = () => [...data.keys()].filter(k => k.startsWith('kb/mem/' + id + '/'));
+  assert.equal(mdKeys().length, 1, '成功保存应只有 1 份镜像');
+  assert.deepEqual(putOrder.slice(0, 2).sort(), ['index', 'md'], '索引与镜像应同时发起');
+
+  // 重复保存同一条事实：不新增索引，并行写出的孤儿镜像应被清理
+  const dupMsg = await ltSave(env, id, '用户喜欢手冲咖啡');
+  assert.ok(dupMsg.includes('无需重复保存'), dupMsg);
+  assert.equal(mdKeys().length, 1, '重复记忆不得留下未被索引引用的孤儿镜像');
+});
+
+test('知识库同步预热带版本号：随后按 updated_at 读取正文命中缓存不额外回源', async () => {
+  const { toolSaveDoc, kbReadDocTextCached } = await import('../src/kb/doc-tools.js');
+  const { loadAllKbDocsForSync } = await import('../src/wechat/handler.js');
+  const { kbGetRegistry } = await import('../src/kb/registry.js');
+  const data = new Map();
+  const etags = new Map();
+  let seq = 0;
+  const bump = (key) => { seq += 1; etags.set(key, 'e' + seq); return etags.get(key); };
+  const makeBucket = () => {
+    const stats = { get: 0 };
+    return {
+      stats,
+      async get(key) {
+        stats.get += 1;
+        if (!data.has(key)) return null;
+        const text = String(data.get(key));
+        return { key, size: text.length, etag: etags.get(key), text: async () => text };
+      },
+      async put(key, value, opts) {
+        if (opts && opts.onlyIf && ((opts.onlyIf.etagMatches && etags.get(key) !== opts.onlyIf.etagMatches)
+          || (opts.onlyIf.etagDoesNotMatch === '*' && data.has(key)))) return null;
+        data.set(key, String(value));
+        return { key, etag: bump(key) };
+      },
+      async delete(key) { data.delete(key); etags.delete(key); },
+      async list() { return { objects: [], truncated: false }; },
+    };
+  };
+  const envA = { R2: makeBucket() };
+  const saved = await toolSaveDoc(envA, 'perf-sync', { title: '缓存预热文档', content: '正文内容：R2 与缓存。' });
+  assert.ok(saved.startsWith('已保存为知识库文档'), saved);
+
+  // 换一个桶实例（同一份底层数据）：模块级正文缓存对该桶是冷的
+  const bucketB = makeBucket();
+  const envB = { R2: bucketB };
+  const reg = await kbGetRegistry(envB, { fresh: true });
+  assert.equal(reg.length, 1);
+  const docKey = 'kb/docs/' + reg[0].file;
+
+  bucketB.stats.get = 0;
+  const synced = await loadAllKbDocsForSync(envB);
+  assert.equal(synced.length, 1);
+  assert.equal(synced[0].content, '正文内容：R2 与缓存。');
+  const getsAfterSync = bucketB.stats.get;
+  assert.ok(getsAfterSync >= 1, '冷缓存同步应至少读一次正文');
+
+  // 同步时若把版本号传对，这里带 updated_at 校验应直接命中内存缓存
+  const text = await kbReadDocTextCached(envB, docKey, reg[0].updated_at);
+  assert.ok(text && text.includes('正文内容：R2 与缓存。'));
+  assert.equal(bucketB.stats.get, getsAfterSync, '同步预热过的正文不应因版本号不匹配被丢弃重读');
+});
+
+test('TG / 微信 / 循环关键路径接线：占位消息重叠、context_token 后台落盘、轻量探测', async () => {
+  const fs = await import('node:fs');
+  const tg = fs.readFileSync(new URL('../src/telegram/handler.js', import.meta.url), 'utf8');
+  assert.equal(tg.includes('const [, pendingMsgId] = await Promise.all'), false, 'TG 仍串行等待占位消息');
+  assert.ok(tg.includes('const pendingReady = Promise.all([sendActionPromise, pendingMsgPromise])'), 'TG 占位消息未与 Agent 重叠');
+  assert.ok(tg.includes('pendingProgress = { text: String(text), force: !!force }'), '占位消息就绪前的进度未暂存');
+  assert.ok(tg.includes('ctx.waitUntil(delTask)'), 'TG 占位消息删除未移出回复关键路径');
+
+  const wx = fs.readFileSync(new URL('../src/wechat/handler.js', import.meta.url), 'utf8');
+  assert.ok(wx.includes('await deferOrAwait(ctx, ctxPersist)'), '微信 context_token 落盘未移出关键路径');
+  assert.ok(wx.includes('await deferOrAwait(opts.ctx, tokenTasks)'), '微信轮询批量 token 未并行/后台落盘');
+  assert.ok(wx.includes('kbReadDocTextCached(env, KB_DOCS_PREFIX + entry.file, entry.updated_at)'), '同步预热未传版本号');
+
+  const loop = fs.readFileSync(new URL('../src/agent/loop.js', import.meta.url), 'utf8');
+  assert.ok(loop.includes('probeAIChannel(env, targetModelId)'), 'loop 生图预判未改用轻量探测');
+  assert.ok(loop.includes('workingMemory: opts && opts.workingMemory'), 'loop 未把 workingMemory 传给 memoryLoad');
+  const worker = fs.readFileSync(new URL('../_worker.js', import.meta.url), 'utf8');
+  assert.ok(worker.includes('probeAIChannel(env, body.model)'), '/api/chat Agent 分支未改用轻量探测');
+});

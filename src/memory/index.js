@@ -27,6 +27,22 @@ export async function memoryLoad(env, chatId, query, opts) {
   // 同一次加载（冷读 1 次 GET）。只读端仍不注入 L2/L3：web_<sid> 的隔离靠的是
   // 注入范围而不是少读数据——别人的记忆即使顺带读到了也不进提示词。
   const skipDeep = !!o.readOnly;
+  const budgets = memBudgets(memLimits(env).promptBudget);
+  // v7.48.0：只读端且调用方明确不写工作记忆（Web 默认 workingMemory=false）时，
+  // L1 既不会产生也不会进提示词——旧版仍要读主键、主键不存在时再并行探 5 个旧键，
+  // 每个新 Web 会话首条消息白付 2 个串行 RTT（1 + 5 次 GET）。这里直接返回空 bundle。
+  // 未显式传 workingMemory（旧调用方/测试）保持原行为：只读端仍读 L1。
+  if (skipDeep && o.workingMemory === false) {
+    return {
+      working: { items: [], pins: [] },
+      longterm: [],
+      archive: { items: [] },
+      pickedL2: [],
+      budgets: budgets,
+      query: String(query || ''),
+      stats: { l1Items: 0, l1Pins: 0, l2: 0, l3: 0 }
+    };
+  }
   const [working, longterm, archive] = await Promise.all([
     wmGet(env, chatId).catch(() => ({ items: [], pins: [] })),
     skipDeep ? Promise.resolve([]) : ltGet(env, chatId).catch(() => []),
@@ -35,7 +51,6 @@ export async function memoryLoad(env, chatId, query, opts) {
   const wm = working || { items: [], pins: [] };
   const lt = Array.isArray(longterm) ? longterm : [];
   const ar = archive || { items: [] };
-  const budgets = memBudgets(memLimits(env).promptBudget);
 
   // 命中计数只更新内存缓存，搭每轮 L1 写入免费落盘（store.js 合并单对象的红利），
   // 让"常被用到的事实"在后续淘汰中更抗跌，且重启不再清零
