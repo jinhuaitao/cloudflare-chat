@@ -29,6 +29,7 @@ import {
 import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
+import { getUserModel, setUserModel } from '../user-model.js';
 import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
 import { readErrorBody } from '../agent/stability.js';
 import { toolSaveDoc, toolListDocs, toolReadDoc, toolDeleteDoc, kbSearchDocBody,
@@ -69,9 +70,6 @@ const WX_DEDUP_MAX = 200;
 
 let cachedWxCreds = null;
 let cachedWxCredsExp = 0;
-
-const wxUserModels = new Map();
-const wxUserModelsExp = new Map();
 
 const wxContextTokens = new Map();
 const wxContextTokensExp = new Map();
@@ -463,7 +461,19 @@ async function loadWxDedupWindow(env) {
   return win;
 }
 
-async function markWxMsgSeen(env, msgKey) {
+// v7.47.0：去重窗口的 R2 落盘移出消息关键路径。
+// 旧版每条入站消息在去重判定时 await 一次 storePutChecked（一个 R2 写往返）；
+// 现在内存去重状态同步更新（同一实例的重复投递照样拦截），落盘按调用顺序串行排队，
+// 有 ctx 时挂 waitUntil 后台写、没有时（测试/直接调用）仍然等待，语义与旧版一致。
+let wxDedupPersistChain = Promise.resolve();
+function persistWxDedupWindow(env, win) {
+  const body = JSON.stringify(win);
+  const task = wxDedupPersistChain.then(() => storePutChecked(env, WX_DEDUP_KEY, body)).catch(() => {});
+  wxDedupPersistChain = task;
+  return task;
+}
+
+async function markWxMsgSeen(env, msgKey, ctx) {
   if (!msgKey) return false;
   const now = Date.now();
   if (seenWxMsgIds.has(msgKey)) return true;
@@ -475,12 +485,12 @@ async function markWxMsgSeen(env, msgKey) {
   }
   fresh.push({ id: msgKey, ts: now });
   if (fresh.length > WX_DEDUP_MAX) fresh.splice(0, fresh.length - WX_DEDUP_MAX);
-  try { await storePutChecked(env, WX_DEDUP_KEY, JSON.stringify(fresh)); } catch (e) {}
   wxDedupCache = { ts: now, win: fresh };
   seenWxMsgIds.set(msgKey, now);
   for (const [k, t] of seenWxMsgIds) {
     if (now - t > WX_DEDUP_WINDOW_MS) seenWxMsgIds.delete(k);
   }
+  await deferOrAwait(ctx, persistWxDedupWindow(env, fresh));
   return false;
 }
 
@@ -491,8 +501,9 @@ async function releaseWxMsgForRetry(env, msgKey) {
     const win = await loadWxDedupWindow(env);
     const fresh = win.filter(e => !(e && e.id === msgKey));
     if (fresh.length !== win.length) {
-      await storePutChecked(env, WX_DEDUP_KEY, JSON.stringify(fresh));
       wxDedupCache = { ts: Date.now(), win: fresh };
+      // 先等前序落盘链，再写移除后的窗口，避免旧快照把刚删掉的 id 又写回来
+      await persistWxDedupWindow(env, fresh);
     }
   } catch (e) {}
 }
@@ -571,12 +582,13 @@ const SUPPORTED_DOC_EXT_RE = /\.(md|markdown|txt|csv|tsv|json|jsonl|log|py|js|mj
 
 // 读取全部知识库文档列表与正文（供网页端自动同步展示）
 // v7.7.0：复用 Agent 的 L1 正文缓存，并按 6 路并发读取（旧版逐篇串行 get，30 篇要等 30 个往返）
+// v7.47.0：并发提到 10（与全库检索同口径）：30 篇冷读从 5 波降到 3 波；正文命中 L1 缓存时 0 次 R2
 async function loadAllKbDocsForSync(env) {
   if (!env || !env.R2) return [];
   try {
     const reg = await kbGetRegistry(env);
     if (!Array.isArray(reg) || !reg.length) return [];
-    return await mapLimit(reg.slice(0, 30), 6, async (entry) => {
+    return await mapLimit(reg.slice(0, 30), 10, async (entry) => {
       const text = (await kbReadDocTextCached(env, KB_DOCS_PREFIX + entry.file)) || '';
       const cleanBody = text.replace(/^---[\s\S]*?---\s*/, '').trim();
       return {
@@ -636,7 +648,7 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
   const dedupKey = parsed.msgId
     ? `id:${parsed.msgId}`
     : `hash:${userId}:${contextToken.slice(-24)}:${(parsed.text || '').slice(0, 48)}`;
-  const isDuplicate = await markWxMsgSeen(env, dedupKey);
+  const isDuplicate = await markWxMsgSeen(env, dedupKey, ctx);
   if (ctxPersist) await ctxPersist;
   if (isDuplicate) {
     return { skipped: true, reason: 'duplicate' };
@@ -748,9 +760,8 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
           docText = docText.slice(0, 90000) + '\n\n…（文件较长，已截取前 90000 字符）';
         }
 
-        // 获取当前选中的模型
-        let fModelId = mapGetBounded(wxUserModels, chatId, env && env.R2 ? wxUserModelsExp : null);
-        if (!fModelId) fModelId = await storeGet(env, `tg_user_${chatId}`);
+        // 获取当前选中的模型（负结果也缓存，默认模型用户 0 次 R2 读）
+        const fModelId = await getUserModel(env, chatId);
         const useModelId = resolveModelKey(modelObjList, fModelId) || modelObjList[0].key;
 
         const docTitle = deriveFileDocTitle(userText, fm.fileName);
@@ -796,11 +807,7 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
 
     if (!userText) return { skipped: true, reason: 'empty_text' };
 
-    let targetModelId = mapGetBounded(wxUserModels, chatId, env && env.R2 ? wxUserModelsExp : null);
-    if (!targetModelId) {
-      targetModelId = await storeGet(env, `tg_user_${chatId}`);
-      if (targetModelId) mapSetBounded(wxUserModels, chatId, targetModelId, undefined, wxUserModelsExp);
-    }
+    const targetModelId = await getUserModel(env, chatId);
     const activeModelId = resolveModelKey(modelObjList, targetModelId) || modelObjList[0].key;
     const activeModelObj = modelObjList.find(m => m.key === activeModelId) || modelObjList[0];
 
@@ -822,8 +829,7 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
           await sendReply(`⚠️ 未找到匹配的模型「${arg}」。\n请直接发送「模型」或「/model」查看可用模型列表与编号。`, true);
           return { processed: true };
         }
-        mapSetBounded(wxUserModels, chatId, picked.key, undefined, wxUserModelsExp);
-        await storePut(env, `tg_user_${chatId}`, picked.key);
+        await setUserModel(env, chatId, picked.key);
         await sendReply(`✅ 已切换模型为：${picked.name} (${picked.id})`, true);
         return { processed: true };
       }
@@ -2070,7 +2076,7 @@ async function handleWxApi(request, env, url, ctx) {
     const chatId = wxSessionChatId(userId);
     const [messages, modelId, agentMode, kbDocs] = await Promise.all([
       tgGetHistory(env, chatId),
-      storeGet(env, `tg_user_${chatId}`),
+      getUserModel(env, chatId),
       agentGetMode(env, chatId),
       loadAllKbDocsForSync(env),
     ]);

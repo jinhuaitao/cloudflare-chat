@@ -19,6 +19,11 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.47.0：R2 读写与知识库读取专项——模型选择统一收口 user-model.js（负结果也缓存、TTL 180s、
+//   写入穿透，默认模型用户每条消息少 1 次 R2 GET）；TG / 微信入站去重落盘改后台串行队列
+//   （消息不再等 R2 写往返，失败回滚仍保序）；断点状态清理跳过已知不存在的 R2 DELETE；
+//   进化近 N 天日聚合改并行读取（7/14 个串行往返收敛到 1 个）；知识库全文检索先预筛正文
+//   真实出现的词再窗口打分（结果逐字一致）；微信知识库同步并发 6→10。
 // 7.46.0：请求链路与首页减负——首页整页渲染缓存 + ETag/304（重复访问不再重下约 170KB，
 //   也不再每次 replaceAll 两遍）；流式增量派发改同步排空队列（同步回调零 Promise 分配，
 //   异步回调仍严格串行）；三层记忆读取改只读快照投影（每轮少拷三遍整份快照，L2 少一次二次克隆）；
@@ -220,7 +225,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.46.0';
+const APP_VERSION = '7.47.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

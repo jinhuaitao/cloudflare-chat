@@ -486,8 +486,7 @@ async function kbSearchDocBodyEx(env, entries, query) {
     if (typeof memo === 'string') return { snippet: memo || null, scanned: total, skipped: 0, total, cached: true };
   }
 
-  const longTokens = tokens.filter(t => t.length >= 2);
-  const hasLongTokenInQuery = longTokens.length > 0;
+  const hasLongTokenInQuery = tokens.some(t => t.length >= 2);
   const deadline = Date.now() + KB_SEARCH_BUDGET_MS;
   let scanned = 0;
   let skipped = 0;
@@ -503,16 +502,22 @@ async function kbSearchDocBodyEx(env, entries, query) {
       if (!doc) return null;
       const lower = doc.lower;
 
-      // 长词一个都没出现 → 整篇不可能命中窗口打分，直接跳过（避免逐窗口扫描大文档）
-      if (hasLongTokenInQuery) {
-        let any = false;
-        for (const tk of longTokens) {
-          if (lower.indexOf(tk) !== -1) { any = true; break; }
+      // v7.47.0：先筛出正文里真实出现的词，再进入窗口打分。
+      // 旧版只对「长词」做过一次预检，窗口循环里仍对全部 tokens（包括根本没出现的词）
+      // 逐窗 indexOf —— 20 万字文档 × 800 字步长 × 十几个词，绝大多数是无效扫描。
+      // 缺席词对分数贡献恒为 0，剔除后打分结果与旧版逐字一致。
+      const activeTokens = [];
+      let hasActiveLong = false;
+      for (const tk of tokens) {
+        if (lower.indexOf(tk) !== -1) {
+          activeTokens.push(tk);
+          if (tk.length >= 2) hasActiveLong = true;
         }
-        if (!any) return null;
       }
+      // 长词一个都没出现 → 整篇不可能命中窗口打分，直接跳过（避免逐窗口扫描大文档）
+      if (hasLongTokenInQuery && !hasActiveLong) return null;
 
-      // 标题相关性加成
+      // 标题相关性加成（仍遍历全部 tokens：标题可能来自文件名而非正文，口径不变）
       let titleBonus = 0;
       for (const tk of tokens) {
         if (tk.length >= 2 && titleLower.indexOf(tk) !== -1) titleBonus += tk.length * 4;
@@ -525,7 +530,7 @@ async function kbSearchDocBodyEx(env, entries, query) {
       }
 
       // 2) 分词多关键词打分：按 800 字步长滑动窗口找最密集命中区（引入词频饱和加权）
-      if (!tokens.length) return null;
+      if (!activeTokens.length) return null;
       const WIN = 1200;
       const STEP = 800;
       let bestScore = 0;
@@ -534,7 +539,7 @@ async function kbSearchDocBodyEx(env, entries, query) {
         const winText = lower.slice(pos, pos + WIN);
         let score = titleBonus;
         let matchedLongTokens = 0;
-        for (const tk of tokens) {
+        for (const tk of activeTokens) {
           let idx = winText.indexOf(tk);
           if (idx !== -1) {
             // 统计窗口内出现次数（上限 4 次，实现 BM25 风格的词频饱和）
@@ -564,7 +569,7 @@ async function kbSearchDocBodyEx(env, entries, query) {
       if (bestScore > 0 && bestPos >= 0) {
         let anchor = bestPos;
         const winSlice = lower.slice(bestPos, bestPos + WIN);
-        for (const tk of tokens) {
+        for (const tk of activeTokens) {
           if (tk.length >= 2) {
             const rel = winSlice.indexOf(tk);
             if (rel !== -1) { anchor = bestPos + rel; break; }

@@ -314,17 +314,17 @@ async function recordEvolveRound(env, event, ctx) {
 }
 
 async function loadRecentDays(env, now, days) {
-  const list = [];
   const n = days > 0 ? days : 7;
+  const keys = [];
   for (let i = 0; i < n; i++) {
     const d = new Date((now || Date.now()) - i * 24 * 3600 * 1000);
-    const key = evolveDayKey(d);
-    try {
-      const day = await loadEvolveDay(env, key);
-      if (day) list.push(day);
-    } catch (e) {}
+    keys.push(evolveDayKey(d));
   }
-  return list;
+  // v7.47.0：并行读。旧版逐天串行 await，7 天窗口要 7 个串行 R2 往返，
+  // 状态页一次读近 14 天就是 14 个；这些 GET 互不依赖，并发后收敛到约 1 个往返。
+  // Promise.all 保持输入顺序，过滤空日后返回顺序与旧版一致。
+  const loaded = await Promise.all(keys.map(key => loadEvolveDay(env, key).catch(() => null)));
+  return loaded.filter(Boolean);
 }
 
 function dedupeKey(draft) {

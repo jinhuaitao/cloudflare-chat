@@ -716,3 +716,174 @@ test('记忆投影返回独立对象，不因只读快照而共享缓存引用',
   ar.items.push({ type: 'session', text: '外部写入', ts: 1 });
   assert.equal((await arGet(env, chatId)).items.length, 0, 'L3 返回值不得污染缓存快照');
 });
+
+// ==================== v7.47.0 R2 读写与知识库读取优化 ====================
+
+test('getUserModel 负结果也缓存：默认模型用户后续消息不再读 R2', async () => {
+  const { getUserModel, setUserModel } = await import('../src/user-model.js');
+  let gets = 0;
+  let puts = 0;
+  const r2 = {
+    async get() { gets += 1; return null; },
+    async put() { puts += 1; return { etag: 'e' + puts }; },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const env = { R2: r2 };
+  assert.equal(await getUserModel(env, 'perf-model-a'), '');
+  assert.equal(gets, 1);
+  assert.equal(await getUserModel(env, 'perf-model-a'), '', '第二次应命中负缓存');
+  assert.equal(gets, 1, '负结果必须缓存，默认模型用户不得每条消息都读 R2');
+
+  // 设置模型：写穿透缓存，本实例立刻读到新值且不产生额外 GET
+  await setUserModel(env, 'perf-model-a', 'gpt-4o');
+  assert.equal(puts, 1);
+  assert.equal(await getUserModel(env, 'perf-model-a'), 'gpt-4o');
+  assert.equal(gets, 1, '写穿透后不应再读 R2');
+
+  // 不同会话互不影响
+  assert.equal(await getUserModel(env, 'perf-model-b'), '');
+  assert.equal(gets, 2);
+
+  // 读失败不缓存：R2 抖动后下一次仍会尝试读取，不会把抖动固化成「未设置」
+  let failOnce = true;
+  const flaky = {
+    async get() {
+      if (failOnce) { failOnce = false; throw new Error('Access denied'); }
+      return { etag: 'e1', size: 11, text: async () => 'saved-model' };
+    },
+    async put() { return { etag: 'e2' }; },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  assert.equal(await getUserModel({ R2: flaky }, 'perf-model-c'), '');
+  assert.equal(await getUserModel({ R2: flaky }, 'perf-model-c'), 'saved-model');
+});
+
+test('断点清理跳过已知不存在的 R2 DELETE，保存/读取断点后恢复删除', async () => {
+  const { agentSaveResumeState, agentLoadResumeState, agentClearResumeState } = await import('../src/agent/resume.js');
+  const data = new Map();
+  let deletes = 0;
+  const r2 = {
+    async get(key) {
+      const v = data.get(key);
+      return v === undefined ? null : { etag: 'e', size: v.length, text: async () => v };
+    },
+    async put(key, val) { data.set(key, String(val)); return { etag: 'e' + (data.size + 1) }; },
+    async delete(key) { deletes += 1; data.delete(key); },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const env = { R2: r2 };
+  const id = 'perf-resume-skip';
+  await agentClearResumeState(env, id);
+  assert.equal(deletes, 1, '首次清理会真正打一次 DELETE');
+  await agentClearResumeState(env, id);
+  await agentClearResumeState(env, id);
+  assert.equal(deletes, 1, '已知无断点后不得重复 DELETE');
+
+  // 保存断点后标记解除，清理必须真的删除
+  assert.equal(await agentSaveResumeState(env, id, { messages: [{ role: 'user', content: 'hi' }], savedAt: Date.now() }), true);
+  assert.ok(data.has('tg_agent_' + id));
+  await agentClearResumeState(env, id);
+  assert.equal(deletes, 2);
+  assert.equal(data.has('tg_agent_' + id), false);
+
+  // 别的实例写入断点：本实例读到有效断点后解除标记，续做完成后的清理会真正删除
+  const id2 = 'perf-resume-skip-2';
+  await agentClearResumeState(env, id2);
+  const deletesAfterFirst = deletes;
+  data.set('tg_agent_' + id2, JSON.stringify({ messages: [{ role: 'user', content: 'x' }], savedAt: Date.now() }));
+  const loaded = await agentLoadResumeState(env, id2);
+  assert.ok(loaded, '应读到别的实例写入的断点');
+  await agentClearResumeState(env, id2);
+  assert.equal(deletes, deletesAfterFirst + 1);
+  assert.equal(data.has('tg_agent_' + id2), false, '续做完成后必须真正删除断点');
+});
+
+test('loadRecentDays 并行读取全部日期，结果仍按从新到旧排序', async () => {
+  const { loadRecentDays } = await import('../src/evolve/index.js');
+  const { evolveDayKey } = await import('../src/evolve/metrics.js');
+  const pending = [];
+  const r2 = {
+    get(key) {
+      return new Promise((resolve) => { pending.push({ key, resolve }); });
+    },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const now = Date.UTC(2026, 0, 10, 12, 0, 0);
+  const p = loadRecentDays({ R2: r2 }, now, 7);
+  await flushMicrotasks();
+  assert.equal(pending.length, 7, '7 天的读取必须全部并发发出，而不是串行等待');
+  // 按逆序返回，结果仍应保持输入顺序（从新到旧）
+  for (const item of pending.slice().reverse()) {
+    const date = item.key.slice('kb/evolve/metrics/'.length, -'.json'.length);
+    item.resolve({ etag: 'e', size: 20, text: async () => JSON.stringify({ date, total: 1 }) });
+  }
+  const days = await p;
+  assert.equal(days.length, 7);
+  assert.equal(days[0].date, evolveDayKey(new Date(now)));
+  assert.ok(days[0].date > days[6].date, '结果顺序应保持从新到旧');
+});
+
+test('知识库全文检索：查询含未出现词时仍命中已出现词，全不命中返回 null', async () => {
+  const { kbSearchDocBodyEx } = await import('../src/kb/doc-tools.js');
+  const docText = '---\ntitle: "性能测试文档"\n---\n\n这里讲的是 R2 存储与缓存策略，包含性能调优细节。';
+  const r2 = {
+    async get(key) {
+      if (key === 'kb/docs/性能测试文档.md') {
+        return { etag: 'e1', size: docText.length, text: async () => docText };
+      }
+      return null;
+    },
+    async put() { return { etag: 'e2' }; },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const env = { R2: r2 };
+  const reg = [{ file: '性能测试文档.md', title: '性能测试文档', updated_at: 'v1' }];
+  const hit = await kbSearchDocBodyEx(env, reg, '不存在的词 R2缓存');
+  assert.ok(hit.snippet && hit.snippet.includes('R2 存储与缓存策略'), '已出现的词应能命中并返回片段');
+  const miss = await kbSearchDocBodyEx(env, reg, '完全无关的查询词汇');
+  assert.equal(miss.snippet, null, '一个词都没出现时应直接排除整篇');
+});
+
+test('入站去重落盘走后台队列：TG 有 ctx 不等写入，无 ctx 等写完', async () => {
+  const { markUpdateSeen } = await import('../src/telegram/handler.js');
+  let releasePut;
+  const putGate = new Promise((res) => { releasePut = res; });
+  let puts = 0;
+  const r2 = {
+    async get() { return null; },
+    async put() { puts += 1; await putGate; return { etag: 'e1' }; },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const env = { R2: r2, TG_BOT_TOKEN: 'perf-token' };
+  const held = [];
+  const ctx = { waitUntil: (p) => held.push(p) };
+  let returned = null;
+  const p = markUpdateSeen(env, 990001, ctx).then((r) => { returned = r; });
+  await flushMicrotasks();
+  assert.equal(returned, false, 'ctx 存在时不得等待 R2 写入完成');
+  assert.equal(held.length, 1, '后台写入必须挂进 waitUntil');
+  releasePut();
+  await Promise.all(held);
+  await p;
+  assert.equal(puts, 1, '后台仍要真的写入一次');
+
+  // 无 ctx（测试 / 直接调用）：保持旧语义，返回前已写完
+  let puts2 = 0;
+  const r2b = {
+    async get() { return null; },
+    async put() { puts2 += 1; return { etag: 'e2' }; },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  assert.equal(await markUpdateSeen({ R2: r2b, TG_BOT_TOKEN: 'perf-token' }, 990002), false);
+  assert.equal(puts2, 1, '无 ctx 时必须等待写入完成再返回');
+});
+
+test('微信去重落盘同样走后台队列', async () => {
+  const fs = await import('node:fs');
+  const wx = fs.readFileSync(new URL('../src/wechat/handler.js', import.meta.url), 'utf8');
+  assert.ok(wx.includes('deferOrAwait(ctx, persistWxDedupWindow(env, fresh))'), '微信去重写入未走 deferOrAwait');
+  assert.ok(wx.includes('await persistWxDedupWindow(env, fresh)'), '失败回滚未等待前序落盘链');
+  const tg = fs.readFileSync(new URL('../src/telegram/handler.js', import.meta.url), 'utf8');
+  assert.ok(tg.includes('deferOrAwait(ctx, persistDedupWindow(env, fresh))'), 'TG 去重写入未走 deferOrAwait');
+  assert.ok(tg.includes('await persistDedupWindow(env, fresh)'), 'TG 失败回滚未等待前序落盘链');
+});
