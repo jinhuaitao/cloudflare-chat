@@ -97,7 +97,20 @@ async function loadDedupWindow(env) {
   tgDedupCache = { ts: now, win };
   return win;
 }
-async function markUpdateSeen(env, uid) {
+// 去重窗口的落盘按调用顺序串行（mark / release 共用一条链），但 mark 不再等 PUT 完成：
+// 内存窗口同步更新，R2 写入挂到 ctx.waitUntil 后台跑。旧版每条消息在进入 LLM 请求前
+// 都要先等一次 R2 写（Class A，约 50~150ms），纯属挡在关键路径上的固定开销。
+let tgDedupWriteChain = Promise.resolve();
+function persistDedupWindow(env, win, ctx) {
+  const body = JSON.stringify(win);
+  const task = tgDedupWriteChain.then(() => storePutChecked(env, TG_DEDUP_KEY, body)).catch(() => {});
+  tgDedupWriteChain = task;
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    try { ctx.waitUntil(task); } catch (e) {}
+  }
+  return task;
+}
+async function markUpdateSeen(env, uid, ctx) {
   if (uid === undefined || uid === null) return false;
   const now = Date.now();
   if (seenUpdateIds.has(uid)) return true;
@@ -109,10 +122,11 @@ async function markUpdateSeen(env, uid) {
   }
   fresh.push({ id: uid, ts: now });
   if (fresh.length > TG_DEDUP_MAX) fresh.splice(0, fresh.length - TG_DEDUP_MAX);
-  try { await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh)); } catch (e) {}
+  // 先更新本 isolate 的内存窗口再异步落盘：后续消息立即看到最新窗口
   tgDedupCache = { ts: now, win: fresh };
   seenUpdateIds.set(uid, now);
   for (const [k, t] of seenUpdateIds) { if (now - t > TG_DEDUP_WINDOW_MS) seenUpdateIds.delete(k); }
+  persistDedupWindow(env, fresh, ctx);
   return false;
 }
 async function releaseUpdateForRetry(env, uid) {
@@ -122,8 +136,10 @@ async function releaseUpdateForRetry(env, uid) {
     const win = await loadDedupWindow(env);
     const fresh = win.filter(e => !(e && e.id === uid));
     if (fresh.length !== win.length) {
-      await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh));
       tgDedupCache = { ts: Date.now(), win: fresh };
+      // 等前面排队的写入落完再写删除结果，避免旧的 mark 写入后到把 uid 又写回去
+      await tgDedupWriteChain;
+      await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh));
     }
   } catch (e) {}
 }
@@ -1090,7 +1106,8 @@ export async function handleTgWebhook(request, env, ctx) {
     }
 
     const uid = update && update.update_id;
-    if (uid !== undefined && uid !== null && await markUpdateSeen(env, uid)) {
+    // ctx 传下去：去重窗口的 R2 落盘挂 waitUntil，不再挡在消息处理之前
+    if (uid !== undefined && uid !== null && await markUpdateSeen(env, uid, ctx)) {
       return new Response('OK', { status: 200 });
     }
 

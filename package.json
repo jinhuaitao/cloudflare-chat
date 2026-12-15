@@ -12,6 +12,7 @@
     "check": "node scripts/check-consistency.mjs",
     "verify": "node scripts/check-consistency.mjs && node --test \"test/**/*.test.mjs\"",
     "build:tts-demo": "node scripts/build-tts-demo.mjs",
+    "bench": "node scripts/bench-hotpath.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

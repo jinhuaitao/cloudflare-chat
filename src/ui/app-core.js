@@ -12,19 +12,39 @@ export default `<script>
   // 注意：本段在外层模板字符串内，不写反斜杠、反引号，避免两层转义破坏代码
   //（split 的分隔符写作双反斜杠加 n，经模板层转义后即为页面脚本里的换行符转义）。
   // v6.8.9：marked 也是 CDN 依赖 —— marked 缺失时按纯文本渲染（转义 + 换行转 <br>）。
+  // 渲染结果按输入文本做有界缓存：切会话重绘历史 / 重复渲染同一条消息时，不必反复
+  // marked.parse + DOMPurify（长会话切回会明显卡顿）。流式期间不缓存：那时代码块走
+  // 未高亮的快速路径，缓存了会让最终渲染丢掉高亮。
+  var safeHtmlCache = new Map();
   function safeHtml(mdText) {
-    var raw = '';
+    var src = String(mdText == null ? '' : mdText);
+    if (!isCurrentlyStreaming && safeHtmlCache.has(src)) return safeHtmlCache.get(src);
+    var out = '';
     if (window.marked && window.marked.parse) {
-      try { raw = marked.parse(mdText || ''); } catch (e) { raw = ''; }
+      var raw = '';
+      try { raw = marked.parse(src); } catch (e) { raw = ''; }
+      var sanitized = false;
+      try {
+        if (window.DOMPurify && window.DOMPurify.sanitize) {
+          out = window.DOMPurify.sanitize(raw);
+          sanitized = true;
+        }
+      } catch (e) {}
+      if (!sanitized) {
+        try {
+          var tmp = document.createElement('div');
+          tmp.innerHTML = raw;
+          out = tmp.textContent || '';
+        } catch (e) { out = ''; }
+      }
     } else {
-      return escapeHtml(mdText || '').split('\\n').join('<br>');
+      out = escapeHtml(src).split('\\n').join('<br>');
     }
-    try {
-      if (window.DOMPurify && window.DOMPurify.sanitize) return window.DOMPurify.sanitize(raw);
-    } catch (e) {}
-    var tmp = document.createElement('div');
-    tmp.innerHTML = raw;
-    return tmp.textContent || '';
+    if (!isCurrentlyStreaming) {
+      if (safeHtmlCache.size >= 60) safeHtmlCache.clear();
+      safeHtmlCache.set(src, out);
+    }
+    return out;
   }
 
   if (window.marked && window.marked.Renderer) {

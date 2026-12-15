@@ -463,7 +463,19 @@ async function loadWxDedupWindow(env) {
   return win;
 }
 
-async function markWxMsgSeen(env, msgKey) {
+// 去重窗口落盘串行排队、但不阻塞消息处理：内存窗口同步更新，R2 写入挂 ctx.waitUntil，
+// 旧版每条微信消息在进入 LLM 前都要先等一次去重 PUT 往返（约 50~150ms）。
+let wxDedupWriteChain = Promise.resolve();
+function persistWxDedupWindow(env, win, ctx) {
+  const body = JSON.stringify(win);
+  const task = wxDedupWriteChain.then(() => storePutChecked(env, WX_DEDUP_KEY, body)).catch(() => {});
+  wxDedupWriteChain = task;
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    try { ctx.waitUntil(task); } catch (e) {}
+  }
+  return task;
+}
+async function markWxMsgSeen(env, msgKey, ctx) {
   if (!msgKey) return false;
   const now = Date.now();
   if (seenWxMsgIds.has(msgKey)) return true;
@@ -475,12 +487,13 @@ async function markWxMsgSeen(env, msgKey) {
   }
   fresh.push({ id: msgKey, ts: now });
   if (fresh.length > WX_DEDUP_MAX) fresh.splice(0, fresh.length - WX_DEDUP_MAX);
-  try { await storePutChecked(env, WX_DEDUP_KEY, JSON.stringify(fresh)); } catch (e) {}
+  // 先更新本 isolate 的内存窗口再异步落盘：后续消息立即看到最新窗口
   wxDedupCache = { ts: now, win: fresh };
   seenWxMsgIds.set(msgKey, now);
   for (const [k, t] of seenWxMsgIds) {
     if (now - t > WX_DEDUP_WINDOW_MS) seenWxMsgIds.delete(k);
   }
+  persistWxDedupWindow(env, fresh, ctx);
   return false;
 }
 
@@ -491,8 +504,10 @@ async function releaseWxMsgForRetry(env, msgKey) {
     const win = await loadWxDedupWindow(env);
     const fresh = win.filter(e => !(e && e.id === msgKey));
     if (fresh.length !== win.length) {
-      await storePutChecked(env, WX_DEDUP_KEY, JSON.stringify(fresh));
       wxDedupCache = { ts: Date.now(), win: fresh };
+      // 等前面排队的写入落完再写删除结果，避免旧的 mark 写入后到把 msgKey 又写回去
+      await wxDedupWriteChain;
+      await storePutChecked(env, WX_DEDUP_KEY, JSON.stringify(fresh));
     }
   } catch (e) {}
 }
@@ -636,8 +651,16 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
   const dedupKey = parsed.msgId
     ? `id:${parsed.msgId}`
     : `hash:${userId}:${contextToken.slice(-24)}:${(parsed.text || '').slice(0, 48)}`;
-  const isDuplicate = await markWxMsgSeen(env, dedupKey);
-  if (ctxPersist) await ctxPersist;
+  const isDuplicate = await markWxMsgSeen(env, dedupKey, ctx);
+  if (ctxPersist) {
+    // 主路径不在这里等 context_token 落盘：内存缓存已同步更新，写入挂后台跑，
+    // 少一次挡在 LLM 请求前的 R2 写往返（没有 ctx 时保持等待，测试/直接调用语义不变）
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      try { ctx.waitUntil(ctxPersist); } catch (e) { await ctxPersist; }
+    } else {
+      await ctxPersist;
+    }
+  }
   if (isDuplicate) {
     return { skipped: true, reason: 'duplicate' };
   }
@@ -796,6 +819,13 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
 
     if (!userText) return { skipped: true, reason: 'empty_text' };
 
+    const cmd = !multimodalContent ? parseWxCommand(userText) : null;
+    // 普通消息（非口令）：模型选择 / Agent 开关 / 会话历史三路互不依赖，和模型读取并行发起，
+    // 冷启动时少等两个串行 R2 往返；下方 1186 行附近的 Promise.all 直接复用这批 Promise。
+    // 口令消息不预取，避免 /clear 之类路径多打无用的 R2 GET。
+    const preModePromise = cmd ? null : agentGetMode(env, chatId);
+    const preHistoryPromise = cmd ? null : tgGetHistory(env, chatId);
+
     let targetModelId = mapGetBounded(wxUserModels, chatId, env && env.R2 ? wxUserModelsExp : null);
     if (!targetModelId) {
       targetModelId = await storeGet(env, `tg_user_${chatId}`);
@@ -803,8 +833,6 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
     }
     const activeModelId = resolveModelKey(modelObjList, targetModelId) || modelObjList[0].key;
     const activeModelObj = modelObjList.find(m => m.key === activeModelId) || modelObjList[0];
-
-    const cmd = !multimodalContent ? parseWxCommand(userText) : null;
 
     if (cmd && (cmd.cmd === '/start' || cmd.cmd === '/model')) {
       const arg = cmd.rest.trim();
@@ -1182,10 +1210,11 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
     const modelProbe = buildAIRequest(env, activeModelId, [{ role: 'user', content: userText }], false);
     const isDirectImageModel = !!(modelProbe && modelProbe.isImageAPI);
 
-    // Agent 开关与会话历史互不依赖，并行读取省掉一次串行 R2 往返
+    // Agent 开关与会话历史互不依赖，并行读取省掉一次串行 R2 往返；
+    // 普通消息在读取模型选择时已经提前发起，这里直接复用同一批 Promise
     const [agentModeOn, baseHistory] = await Promise.all([
-      isDirectImageModel ? Promise.resolve(false) : agentGetMode(env, chatId),
-      tgGetHistory(env, chatId),
+      isDirectImageModel ? Promise.resolve(false) : (preModePromise || agentGetMode(env, chatId)),
+      preHistoryPromise || tgGetHistory(env, chatId),
     ]);
     const useAgent = !isDirectImageModel && agentModeOn;
     const wantResume = useAgent && !multimodalContent && userText.trim() === '继续';
@@ -2316,6 +2345,8 @@ export {
   saveWxCursor,
   splitWechatText,
   parseWxCommand,
+  markWxMsgSeen,
+  releaseWxMsgForRetry,
   processWechatMessage,
   runWechatPollCycle,
   handleWxScheduled,

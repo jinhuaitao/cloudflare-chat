@@ -673,3 +673,74 @@ test('限流窗口原地清理过期记录，行为与旧版一致', async () =>
   const req2 = new Request('https://example.com/api/chat', { headers: { 'CF-Connecting-IP': '203.0.113.10' } });
   assert.equal(hitRateLimit(req2, env), false, '不同 IP 互不影响');
 });
+
+test('TG 去重窗口落盘不阻塞消息处理，写入挂 waitUntil 且重复投递仍能判重', async () => {
+  const { markUpdateSeen, releaseUpdateForRetry } = await import('../src/telegram/handler.js');
+  const gateObj = gate();
+  const puts = [];
+  const env = {
+    R2: {
+      async get() { return null; },
+      async put(key, value) { puts.push(String(value)); await gateObj.promise; return { etag: 'e' }; },
+    },
+  };
+  const held = [];
+  const ctx = { waitUntil(p) { held.push(p); } };
+  const uid = 910000001;
+  // gate 未释放时也必须立即返回：说明 mark 没有等待 R2 PUT
+  assert.equal(await markUpdateSeen(env, uid, ctx), false);
+  assert.equal(held.length, 1, '落盘任务应挂到 waitUntil');
+  assert.equal(await markUpdateSeen(env, uid, ctx), true, '同一 update 重复投递必须判重');
+  gateObj.resolve();
+  await Promise.all(held);
+  assert.equal(puts.length, 1);
+  assert.ok(JSON.parse(puts[0]).some(e => e.id === uid), '去重窗口应写入 R2');
+
+  await releaseUpdateForRetry(env, uid);
+  const last = JSON.parse(puts[puts.length - 1]);
+  assert.equal(last.some(e => e.id === uid), false, 'release 后 uid 必须从持久化窗口移除');
+  assert.equal(await markUpdateSeen(env, uid, ctx), false, '释放后再次投递应重新处理');
+  await Promise.all(held);
+});
+
+test('微信去重窗口落盘不阻塞消息处理，重复消息仍判重', async () => {
+  const { markWxMsgSeen, releaseWxMsgForRetry } = await import('../src/wechat/handler.js');
+  const gateObj = gate();
+  const puts = [];
+  const env = {
+    R2: {
+      async get() { return null; },
+      async put(key, value) { puts.push(String(value)); await gateObj.promise; return {}; },
+    },
+  };
+  const held = [];
+  const ctx = { waitUntil(p) { held.push(p); } };
+  const key = 'perf-wx-dedup-1';
+  assert.equal(await markWxMsgSeen(env, key, ctx), false, '首次消息不应等待落盘完成');
+  assert.equal(held.length, 1, '落盘任务应挂到 waitUntil');
+  assert.equal(await markWxMsgSeen(env, key, ctx), true, '重复消息必须判重');
+  gateObj.resolve();
+  await Promise.all(held);
+  assert.ok(JSON.parse(puts[0]).some(e => e.id === key), '去重窗口应写入 R2');
+
+  await releaseWxMsgForRetry(env, key);
+  const last = JSON.parse(puts[puts.length - 1]);
+  assert.equal(last.some(e => e.id === key), false, 'release 后消息 id 必须从持久化窗口移除');
+});
+
+test('流式渲染按内容长度自适应节流，并有尾定时器兜底', async () => {
+  const { HTML_CONTENT } = await import('../src/ui/index.js');
+  assert.ok(HTML_CONTENT.includes('renderTrailTimer'), '缺少节流尾定时器');
+  assert.ok(HTML_CONTENT.includes('const minInterval = totalLen > 6000 ? 240'), '缺少按长度自适应节流');
+  assert.ok(HTML_CONTENT.includes('if (isCurrentlyStreaming) scheduleUpdateUI(true);'),
+    '尾定时器只能在流式进行中补渲染，避免收尾后覆盖错误提示');
+});
+
+test('safeHtml 渲染结果有界缓存，且流式期间不缓存（避免丢掉代码高亮）', async () => {
+  const { HTML_CONTENT } = await import('../src/ui/index.js');
+  assert.ok(HTML_CONTENT.includes('safeHtmlCache'), '缺少 safeHtml 渲染缓存');
+  assert.ok(HTML_CONTENT.includes("if (!isCurrentlyStreaming && safeHtmlCache.has(src)) return safeHtmlCache.get(src);"),
+    '缓存命中必须只在非流式阶段生效');
+  assert.ok(HTML_CONTENT.includes('if (safeHtmlCache.size >= 60) safeHtmlCache.clear();'),
+    '缓存必须有容量上限');
+});

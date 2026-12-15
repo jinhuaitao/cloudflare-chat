@@ -105,19 +105,71 @@
 ## 四、验证
 
 ```bash
-npm test          # 584 个用例全部通过（新增 6 个性能回归用例）
+npm test          # 588 个用例全部通过（新增 10 个性能回归用例）
 npm run check     # 版本号 / 语法 / tts-demo / 用例数 全部一致
-node scripts/bench-hotpath.mjs   # 复现第三节基准
+npm run bench     # 复现第三节基准（scripts/bench-hotpath.mjs）
 ```
 
 ---
 
-## 五、后续可选方向（本次未做）
+## 五、第二轮优化：消息入口去重落盘与前端渲染
+
+第一轮解决的是「每轮重复 CPU / 管理面串行读 / 首页重传」；第二轮聚焦 **每条消息进入 LLM 之前的阻塞写** 与 **浏览器端流式渲染**。
+
+### 1. Telegram / 微信：去重窗口落盘移出关键路径
+- 文件：`src/telegram/handler.js`、`src/wechat/handler.js`
+- 问题：`markUpdateSeen` / `markWxMsgSeen` 在消息处理**之前** `await` 一次 `storePutChecked`（R2 Class A 写，约 50~150ms）。
+  每条消息都要先等这次写完成，才进入 Agent / 上游请求 —— 纯属挡在首字延迟前的固定开销。
+- 改法：
+  - 内存去重窗口先同步更新（重复投递仍能立刻判重），R2 写入改为按调用顺序串行的后台任务，
+    有 `ctx` 时挂 `ctx.waitUntil`，不再等待；
+  - `releaseUpdateForRetry` / `releaseWxMsgForRetry`（处理失败释放去重）先等排队中的写入落完，
+    再写删除结果，避免旧的 mark 写入后到把 id 又写回去；
+  - 微信入站 `context_token` 的落盘同样改为挂 `ctx.waitUntil`（内存缓存已同步更新，后续回复直接命中）；
+    没有 `ctx` 时保持原来的等待语义（单测 / 直接调用不变）。
+- 收益：Telegram 与微信每条消息在进入 LLM 前各少等 1 次 R2 写往返（微信少 2 次：去重 + token）。
+- 验证：新增「TG 去重窗口落盘不阻塞消息处理，写入挂 waitUntil 且重复投递仍能判重」
+  「微信去重窗口落盘不阻塞消息处理，重复消息仍判重」（用未释放的 gate 证明 mark 不等待 PUT）。
+
+### 2. 微信冷启动：模型选择与 Agent 开关 / 会话历史并行读取
+- 文件：`src/wechat/handler.js`
+- 问题：非口令文本消息先 `await storeGet(tg_user_<chatId>)` 读模型选择，之后再并行读
+  `agentGetMode` + `tgGetHistory`；冷 isolate 上等于 2 个串行 R2 往返。
+- 改法：解析口令后，非口令消息在读取模型选择的同时提前发起 `agentGetMode` / `tgGetHistory`，
+  下方原有的 `Promise.all` 直接复用同一批 Promise；口令消息不预取（避免 `/clear` 等路径多打无用 GET）。
+- 收益：冷启动首条微信消息少 1 个 R2 往返波次。
+
+### 3. 前端流式渲染：按内容长度自适应节流 + 尾定时器
+- 文件：`src/ui/app-send.js`
+- 问题：流式期间固定 60ms 重绘一次，每次都 `safeHtml(整段已生成内容)`（`marked.parse` + DOMPurify +
+  `innerHTML` 全量替换）。长回答（数千字、几十秒）下这是 O(n²) 的重复解析，手机上明显掉帧。
+- 改法：按当前内容长度自适应间隔（≤800 字 60ms → ≤2500 字 100ms → ≤6000 字 150ms → 更长 240ms），
+  并加尾定时器保证最后一段增量不会因节流被丢弃（仅在流式进行中补渲染，收尾/出错不会被覆盖）。
+- 收益：长回答的流式重绘次数从约每 60ms 一次降到约每 240ms 一次，单次解析量不变但总量约为原来的 1/4；
+  短回答体验不变。
+
+### 4. 前端历史渲染：`safeHtml` 结果有界缓存
+- 文件：`src/ui/app-core.js`
+- 问题：切换会话 / 重绘历史时，每条 AI 消息都会重新 `marked.parse` + DOMPurify + hljs；
+  来回切会话会反复解析同一批内容。
+- 改法：`safeHtml` 按输入文本缓存渲染结果（上限 60 条，满了整体清空）；
+  **流式期间不缓存**（流式时代码块走未高亮快速路径，缓存会让最终渲染丢高亮）。
+- 收益：切换会话 / 重复渲染直接命中缓存，长会话切换不再重复解析 Markdown。
+
+### 5. 项目完善
+- 新增 `.dev.vars.example`（README 一直引用但仓库里缺失的本地密钥模板）与 `.gitignore`（忽略 `.dev.vars`、`node_modules`、`.wrangler` 等）；
+- `package.json` 增加 `npm run bench` 脚本；README 补充基准命令与 `PERF-ANALYSIS.md` 入口；
+- 微信 handler 导出 `markWxMsgSeen` / `releaseWxMsgForRetry` 供回归测试直接验证。
+
+---
+
+## 六、后续可选方向（本次未做）
 
 | 方向 | 潜在收益 | 暂不做的原因 |
 | :--- | :--- | :--- |
-| 首页 CSS/JS 拆分为外链静态资源并长缓存 | 首屏传输从 152KB 降到 10KB 级 | 需拆分 `HTML_CONTENT` 与 SW 预缓存清单，改动面大，先用 ETag/304 拿稳收益 |
-| CDN 脚本改 `defer` + 应用初始化延后 | 消除 4 个渲染阻塞请求 | 内联脚本目前依赖同步加载的 `marked/DOMPurify/hljs`，需调整初始化时序，风险高于收益 |
-| 会话切换时增量渲染消息列表 | 长会话切回不卡顿 | 需引入消息 DOM 复用/虚拟列表，属前端重构 |
+| 首页 CSS/JS 拆分为外链静态资源并长缓存 | 首次访问传输从 152KB 降到 10KB 级 | 现有 UI 回归测试强约束「页面只有一个内联脚本块」且直接断言 `HTML_CONTENT` 内容，拆分需同步改多组测试与 SW 预缓存清单，风险高于收益；当前 ETag/304 已覆盖重复访问 |
+| CDN 脚本改 `defer` + 应用初始化延后 | 消除 4 个渲染阻塞请求 | 内联脚本目前依赖同步加载的 `marked/DOMPurify/hljs`，需调整初始化时序，风险高于收益（已加 preconnect 提前建连） |
+| 会话切换时增量渲染消息列表 | 超长会话切回不卡顿 | 需引入消息 DOM 复用/虚拟列表；`safeHtml` 缓存已解决大部分解析开销 |
 | 记忆快照改为按层分片存储 | 单轮写入体积更小 | 与 v7.20.0「单对象 + 原子 CAS」设计冲突，读写成本互换需实测 |
 | `toolDeleteDoc` 去掉删除前强制 LIST | 删除少一次 Class A 操作 | 现有回归测试明确约定「删除前强制核对」，行为变更需产品确认 |
+| 首页 `Cache-Control` 加 `max-age` 短期强缓存 | 60 秒内重复访问免 304 往返 | 改环境变量后模型下拉框最长 60 秒不更新，容易造成「改了配置没生效」的困惑，保持 `no-cache` 更稳 |
