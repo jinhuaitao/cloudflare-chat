@@ -30,7 +30,6 @@ import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
 import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
-import { prefetchAgentContext } from '../agent/prefetch.js';
 import { readErrorBody } from '../agent/stability.js';
 import { toolSaveDoc, toolListDocs, toolReadDoc, toolDeleteDoc, kbSearchDocBody,
   kbReadDocTextCached } from '../kb/doc-tools.js';
@@ -464,19 +463,7 @@ async function loadWxDedupWindow(env) {
   return win;
 }
 
-// 去重窗口落盘串行排队、但不阻塞消息处理：内存窗口同步更新，R2 写入挂 ctx.waitUntil，
-// 旧版每条微信消息在进入 LLM 前都要先等一次去重 PUT 往返（约 50~150ms）。
-let wxDedupWriteChain = Promise.resolve();
-function persistWxDedupWindow(env, win, ctx) {
-  const body = JSON.stringify(win);
-  const task = wxDedupWriteChain.then(() => storePutChecked(env, WX_DEDUP_KEY, body)).catch(() => {});
-  wxDedupWriteChain = task;
-  if (ctx && typeof ctx.waitUntil === 'function') {
-    try { ctx.waitUntil(task); } catch (e) {}
-  }
-  return task;
-}
-async function markWxMsgSeen(env, msgKey, ctx) {
+async function markWxMsgSeen(env, msgKey) {
   if (!msgKey) return false;
   const now = Date.now();
   if (seenWxMsgIds.has(msgKey)) return true;
@@ -488,13 +475,12 @@ async function markWxMsgSeen(env, msgKey, ctx) {
   }
   fresh.push({ id: msgKey, ts: now });
   if (fresh.length > WX_DEDUP_MAX) fresh.splice(0, fresh.length - WX_DEDUP_MAX);
-  // 先更新本 isolate 的内存窗口再异步落盘：后续消息立即看到最新窗口
+  try { await storePutChecked(env, WX_DEDUP_KEY, JSON.stringify(fresh)); } catch (e) {}
   wxDedupCache = { ts: now, win: fresh };
   seenWxMsgIds.set(msgKey, now);
   for (const [k, t] of seenWxMsgIds) {
     if (now - t > WX_DEDUP_WINDOW_MS) seenWxMsgIds.delete(k);
   }
-  persistWxDedupWindow(env, fresh, ctx);
   return false;
 }
 
@@ -505,10 +491,8 @@ async function releaseWxMsgForRetry(env, msgKey) {
     const win = await loadWxDedupWindow(env);
     const fresh = win.filter(e => !(e && e.id === msgKey));
     if (fresh.length !== win.length) {
-      wxDedupCache = { ts: Date.now(), win: fresh };
-      // 等前面排队的写入落完再写删除结果，避免旧的 mark 写入后到把 msgKey 又写回去
-      await wxDedupWriteChain;
       await storePutChecked(env, WX_DEDUP_KEY, JSON.stringify(fresh));
+      wxDedupCache = { ts: Date.now(), win: fresh };
     }
   } catch (e) {}
 }
@@ -587,15 +571,13 @@ const SUPPORTED_DOC_EXT_RE = /\.(md|markdown|txt|csv|tsv|json|jsonl|log|py|js|mj
 
 // 读取全部知识库文档列表与正文（供网页端自动同步展示）
 // v7.7.0：复用 Agent 的 L1 正文缓存，并按 6 路并发读取（旧版逐篇串行 get，30 篇要等 30 个往返）
-// 读取加速：并发提到 10（与全文检索同档），30 篇冷读从 5 个 RTT 波次降到 3 个；
-// 传入注册表 updated_at 做版本校验，别的实例改过正文时自动失效重读。
 async function loadAllKbDocsForSync(env) {
   if (!env || !env.R2) return [];
   try {
     const reg = await kbGetRegistry(env);
     if (!Array.isArray(reg) || !reg.length) return [];
-    return await mapLimit(reg.slice(0, 30), 10, async (entry) => {
-      const text = (await kbReadDocTextCached(env, KB_DOCS_PREFIX + entry.file, entry.updated_at)) || '';
+    return await mapLimit(reg.slice(0, 30), 6, async (entry) => {
+      const text = (await kbReadDocTextCached(env, KB_DOCS_PREFIX + entry.file)) || '';
       const cleanBody = text.replace(/^---[\s\S]*?---\s*/, '').trim();
       return {
         file: entry.file,
@@ -654,16 +636,8 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
   const dedupKey = parsed.msgId
     ? `id:${parsed.msgId}`
     : `hash:${userId}:${contextToken.slice(-24)}:${(parsed.text || '').slice(0, 48)}`;
-  const isDuplicate = await markWxMsgSeen(env, dedupKey, ctx);
-  if (ctxPersist) {
-    // 主路径不在这里等 context_token 落盘：内存缓存已同步更新，写入挂后台跑，
-    // 少一次挡在 LLM 请求前的 R2 写往返（没有 ctx 时保持等待，测试/直接调用语义不变）
-    if (ctx && typeof ctx.waitUntil === 'function') {
-      try { ctx.waitUntil(ctxPersist); } catch (e) { await ctxPersist; }
-    } else {
-      await ctxPersist;
-    }
-  }
+  const isDuplicate = await markWxMsgSeen(env, dedupKey);
+  if (ctxPersist) await ctxPersist;
   if (isDuplicate) {
     return { skipped: true, reason: 'duplicate' };
   }
@@ -822,16 +796,6 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
 
     if (!userText) return { skipped: true, reason: 'empty_text' };
 
-    const cmd = !multimodalContent ? parseWxCommand(userText) : null;
-    // 普通消息（非口令）：模型选择 / Agent 开关 / 会话历史三路互不依赖，和模型读取并行发起，
-    // 冷启动时少等两个串行 R2 往返；下方 1186 行附近的 Promise.all 直接复用这批 Promise。
-    // 口令消息不预取，避免 /clear 之类路径多打无用的 R2 GET。
-    const preModePromise = cmd ? null : agentGetMode(env, chatId);
-    const preHistoryPromise = cmd ? null : tgGetHistory(env, chatId);
-    // 冷启动预热：记忆 / 注册表 / 人格 / 进化配置与上面三项互不依赖，提前发起（不 await），
-    // 首轮 tgAgentChat 的加载直接命中在飞请求或内存缓存，冷缓存时少等一个 R2 往返波次
-    if (!cmd) prefetchAgentContext(env, chatId);
-
     let targetModelId = mapGetBounded(wxUserModels, chatId, env && env.R2 ? wxUserModelsExp : null);
     if (!targetModelId) {
       targetModelId = await storeGet(env, `tg_user_${chatId}`);
@@ -839,6 +803,8 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
     }
     const activeModelId = resolveModelKey(modelObjList, targetModelId) || modelObjList[0].key;
     const activeModelObj = modelObjList.find(m => m.key === activeModelId) || modelObjList[0];
+
+    const cmd = !multimodalContent ? parseWxCommand(userText) : null;
 
     if (cmd && (cmd.cmd === '/start' || cmd.cmd === '/model')) {
       const arg = cmd.rest.trim();
@@ -1216,11 +1182,10 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
     const modelProbe = buildAIRequest(env, activeModelId, [{ role: 'user', content: userText }], false);
     const isDirectImageModel = !!(modelProbe && modelProbe.isImageAPI);
 
-    // Agent 开关与会话历史互不依赖，并行读取省掉一次串行 R2 往返；
-    // 普通消息在读取模型选择时已经提前发起，这里直接复用同一批 Promise
+    // Agent 开关与会话历史互不依赖，并行读取省掉一次串行 R2 往返
     const [agentModeOn, baseHistory] = await Promise.all([
-      isDirectImageModel ? Promise.resolve(false) : (preModePromise || agentGetMode(env, chatId)),
-      preHistoryPromise || tgGetHistory(env, chatId),
+      isDirectImageModel ? Promise.resolve(false) : agentGetMode(env, chatId),
+      tgGetHistory(env, chatId),
     ]);
     const useAgent = !isDirectImageModel && agentModeOn;
     const wantResume = useAgent && !multimodalContent && userText.trim() === '继续';
@@ -1666,22 +1631,13 @@ async function runWechatPollCycle(env, opts) {
       totalReceived += msgs.length;
 
       if (msgs.length > 0) {
-        const tokenWrites = [];
         for (const rawM of msgs) {
           try {
             const p = extractWechatMessageContent(rawM);
             if (p && p.isUserMsg && p.fromUserId && p.contextToken) {
-              // 内存缓存已同步更新（processWechatMessage 会直接命中），
-              // 落盘不必挡在消息处理之前：旧版每条消息先等 2 个 R2 PUT 才进入分发
-              tokenWrites.push(saveWxContextToken(env, p.fromUserId, p.contextToken).catch(() => {}));
+              await saveWxContextToken(env, p.fromUserId, p.contextToken);
             }
           } catch (e) {}
-        }
-        if (tokenWrites.length) {
-          const allWrites = Promise.all(tokenWrites);
-          if (opts.ctx && typeof opts.ctx.waitUntil === 'function') {
-            try { opts.ctx.waitUntil(allWrites); } catch (e) {}
-          }
         }
         pendingMsgs.push(...msgs);
         break;
@@ -1690,17 +1646,14 @@ async function runWechatPollCycle(env, opts) {
       if (opts.singleShot) break;
     }
 
-    // 18s 轮询阶段完成：立即释放锁并并发启动下一棒接力握手（此时距 30s 强杀线还有 12s 余量，100% 稳定交棒）。
-    // 不 await：释放锁是一次 R2 操作，旧版等它完成才处理刚收到的消息，白白推迟首字；
-    // 释放锁与消息分发互不依赖，同时进行。
-    const unlockTask = startUnlockAndRelay(true);
+    // 18s 轮询阶段完成：立即释放锁并并发启动下一棒接力握手（此时距 30s 强杀线还有 12s 余量，100% 稳定交棒）
+    await startUnlockAndRelay(true);
 
     if (pendingMsgs.length > 0) {
       const elapsedMs = Date.now() - cycleStartAt;
       totalProcessed += await dispatchOrProcessMessages(env, creds, pendingMsgs, effOrigin, elapsedMs, opts.ctx);
     }
 
-    await unlockTask;
     if (relayTaskPromise) {
       await relayTaskPromise;
     }
@@ -2363,8 +2316,6 @@ export {
   saveWxCursor,
   splitWechatText,
   parseWxCommand,
-  markWxMsgSeen,
-  releaseWxMsgForRetry,
   processWechatMessage,
   runWechatPollCycle,
   handleWxScheduled,

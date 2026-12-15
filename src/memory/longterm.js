@@ -15,7 +15,7 @@
 //     旧版 hits 永不落盘，重启即清零，衰减淘汰其实反映不了真实使用频率。
 
 import { storePutChecked } from '../store/r2.js';
-import { memSnapshotRaw, memMutate, memTouchCached } from './store.js';
+import { memSnapshot, memMutate, memTouchCached } from './store.js';
 import { kbMemDir, kbNewMemFile, kbMemMarkdown, kbBackfillMd, kbDeleteKeys } from '../store/kb.js';
 import {
   memNorm, memSubjectKey, memDecayScore, memTokens,
@@ -37,6 +37,15 @@ function normalizeEntry(m) {
     lastUsed: Number(m.lastUsed) || 0
   };
 }
+
+function cloneEntry(m) {
+  return {
+    fact: m.fact, ts: m.ts, file: m.file, kind: m.kind,
+    weight: m.weight, hits: m.hits, lastUsed: m.lastUsed
+  };
+}
+
+function cloneList(arr) { return arr.map(cloneEntry); }
 
 // 归一化 + 完全重复合并（保留较新的那条），并收集需要清理的孤儿 md。
 // 纯函数：ltGet 投影与清理 mutator 共用，CAS 冲突重跑时行为一致。
@@ -70,8 +79,7 @@ function dedupeEntries(raw, chatId) {
 // 完全重复合并（写回清理后的索引）与 md 镜像回补（缺 file 的老条目补建）。
 // 两者合并成一次 CAS 写入；稳态数据（无重复、全有 file）零额外开销。
 export async function ltGet(env, chatId) {
-  // 只读原始快照：dedupeEntries 会逐项 normalizeEntry 新建对象，不修改入参
-  const snap = await memSnapshotRaw(env, chatId);
+  const snap = await memSnapshot(env, chatId);
   const { arr, changed } = dedupeEntries(snap.long, chatId);
 
   let backfilled = false;
@@ -97,8 +105,7 @@ export async function ltGet(env, chatId) {
     // 索引写成功才删孤儿 md：写失败时保持原样，下次加载会重试
     if (res.ok && cleanupOrphans.length) await kbDeleteKeys(env, cleanupOrphans);
   }
-  // dedupeEntries 产出的就是全新对象（不与缓存共享引用），无需再整表拷贝一遍
-  return arr;
+  return cloneList(arr);
 }
 
 // 超容量时按衰减分淘汰，返回 { kept, dropped }
@@ -252,21 +259,6 @@ export async function ltTouch(env, chatId, facts) {
   });
 }
 
-// 每条事实的分词集合按原文缓存：一轮里 memoryLoad（命中计数）与 memoryPromptBlock（渲染）
-// 各排一次序，L2 最多 240 条——旧版每次都要重新切词并构建 240 个 Set。
-// 有界缓存（满了整体清空），只缓存纯函数结果，不改变任何排序语义。
-const factTokenCache = new Map();
-const FACT_TOKEN_CACHE_MAX = 600;
-function factTokenSet(fact) {
-  const key = String(fact || '');
-  const hit = factTokenCache.get(key);
-  if (hit) return hit;
-  const set = new Set(memTokens(key));
-  if (factTokenCache.size >= FACT_TOKEN_CACHE_MAX) factTokenCache.clear();
-  factTokenCache.set(key, set);
-  return set;
-}
-
 // 按相关性打分（供 memory search 与提示词排序共用）
 // opts.includeAll=true 时，与提问无关的记忆也会按衰减分排在后面一起返回——
 // 提示词需要"用户画像"的完整性（高权重偏好即使与本次提问无关也该被模型看到），
@@ -283,7 +275,7 @@ export function rankLongterm(arr, query, limit, opts) {
   }
   const scored = [];
   for (const m of list) {
-    const fSet = factTokenSet(m.fact);
+    const fSet = new Set(memTokens(m.fact));
     let rel = 0;
     for (const t of qTokens) {
       if (fSet.has(t)) rel += t.length >= 2 ? 2 : 1;

@@ -6,7 +6,7 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jinhuaitao/cloudflare-chat)
 ![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js)
-![Tests](https://img.shields.io/badge/tests-596%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-578%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 零依赖 · 流式 SSE · PWA 离线 · R2 持久化 · 单 Worker 全栈
@@ -86,7 +86,6 @@ flowchart LR
 
 - [README.full.md](README.full.md)：环境变量全表、三端指令、知识库链路、进化机制、已知限制
 - [R2-PERFORMANCE.md](R2-PERFORMANCE.md)：存储瓶颈、CAS / 单飞 / 缓存优化与量化对比
-- [PERF-ANALYSIS.md](PERF-ANALYSIS.md)：热点链路分析、本轮优化（渲染缓存 / 记忆快照 / 并行读）与基准数据
 
 </details>
 
@@ -96,9 +95,8 @@ flowchart LR
 cp .dev.vars.example .dev.vars   # 本地密钥
 npx wrangler dev                 # http://localhost:8787
 npm run verify                   # 一致性检查 + 全量回归
-npm test  # 596 个用例
+npm test  # 578 个用例
 npm run check                    # 版本号 / 语法 / 演示页 / 用例数
-npm run bench                    # 热点路径微基准（纯 CPU 开销对比）
 npm run build:tts-demo           # 重新生成 TTS 演示页
 ```
 

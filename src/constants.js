@@ -14,9 +14,7 @@ const SSE_HEADERS = {
   'Connection': 'keep-alive',
 };
 
-// no-cache 不是不缓存：浏览器会存下页面并带 If-None-Match 回来校验，
-// 配合 Worker 的 ETag/304，重复访问只传几百字节响应头。
-const HTML_HEADERS = { 'Content-Type': 'text/html;charset=UTF-8', 'Cache-Control': 'no-cache' };
+const HTML_HEADERS = { 'Content-Type': 'text/html;charset=UTF-8' };
 const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，

@@ -12,39 +12,19 @@ export default `<script>
   // 注意：本段在外层模板字符串内，不写反斜杠、反引号，避免两层转义破坏代码
   //（split 的分隔符写作双反斜杠加 n，经模板层转义后即为页面脚本里的换行符转义）。
   // v6.8.9：marked 也是 CDN 依赖 —— marked 缺失时按纯文本渲染（转义 + 换行转 <br>）。
-  // 渲染结果按输入文本做有界缓存：切会话重绘历史 / 重复渲染同一条消息时，不必反复
-  // marked.parse + DOMPurify（长会话切回会明显卡顿）。流式期间不缓存：那时代码块走
-  // 未高亮的快速路径，缓存了会让最终渲染丢掉高亮。
-  var safeHtmlCache = new Map();
   function safeHtml(mdText) {
-    var src = String(mdText == null ? '' : mdText);
-    if (!isCurrentlyStreaming && safeHtmlCache.has(src)) return safeHtmlCache.get(src);
-    var out = '';
+    var raw = '';
     if (window.marked && window.marked.parse) {
-      var raw = '';
-      try { raw = marked.parse(src); } catch (e) { raw = ''; }
-      var sanitized = false;
-      try {
-        if (window.DOMPurify && window.DOMPurify.sanitize) {
-          out = window.DOMPurify.sanitize(raw);
-          sanitized = true;
-        }
-      } catch (e) {}
-      if (!sanitized) {
-        try {
-          var tmp = document.createElement('div');
-          tmp.innerHTML = raw;
-          out = tmp.textContent || '';
-        } catch (e) { out = ''; }
-      }
+      try { raw = marked.parse(mdText || ''); } catch (e) { raw = ''; }
     } else {
-      out = escapeHtml(src).split('\\n').join('<br>');
+      return escapeHtml(mdText || '').split('\\n').join('<br>');
     }
-    if (!isCurrentlyStreaming) {
-      if (safeHtmlCache.size >= 60) safeHtmlCache.clear();
-      safeHtmlCache.set(src, out);
-    }
-    return out;
+    try {
+      if (window.DOMPurify && window.DOMPurify.sanitize) return window.DOMPurify.sanitize(raw);
+    } catch (e) {}
+    var tmp = document.createElement('div');
+    tmp.innerHTML = raw;
+    return tmp.textContent || '';
   }
 
   if (window.marked && window.marked.Renderer) {
@@ -76,14 +56,6 @@ export default `<script>
                '</div>' +
                '<pre><code class="hljs ' + (language || '') + '">' + highlightedCode + '</code></pre>' +
              '</div>';
-    };
-
-    // 外链统一新标签页打开：聊天里点参考链接不会把当前对话冲掉
-    renderer.link = function(href, title, text) {
-      if (href === null || href === undefined) return text;
-      var safeHref = String(href).replace(/"/g, '&quot;');
-      var titleAttr = title ? ' title="' + String(title).replace(/"/g, '&quot;') + '"' : '';
-      return '<a href="' + safeHref + '"' + titleAttr + ' target="_blank" rel="noopener noreferrer">' + text + '</a>';
     };
 
     marked.setOptions({ breaks: true, renderer: renderer });

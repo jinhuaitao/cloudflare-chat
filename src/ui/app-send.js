@@ -109,29 +109,14 @@ export default `  async function sendMessage() {
 
       let isRenderPending = false;
       let lastRenderTime = 0;
-      let renderTrailTimer = null;
       const cursorHtml = '<span style="display:inline-block; width:6px; height:18px; background:var(--brand-color); animation:typing 1s infinite; vertical-align:middle; margin-left:4px; border-radius:2px;"></span>';
       const typingHtml = '<div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div>';
 
-      // 流式渲染节流：短回答保持 60ms 顺滑刷新；回答越长，整篇 Markdown 重新 parse +
-      // DOMPurify + innerHTML 越贵（长回答下是反复全量解析）。按当前长度自适应放宽到
-      // 100~240ms，并用尾定时器保证最后一段增量不会因为节流被丢掉。
       function scheduleUpdateUI(force = false) {
         const now = Date.now();
-        const totalLen = aiContent.length + reasoningContent.length;
-        const minInterval = totalLen > 6000 ? 240 : (totalLen > 2500 ? 150 : (totalLen > 800 ? 100 : 60));
-        if (!force && now - lastRenderTime < minInterval) {
-          if (!renderTrailTimer) {
-            renderTrailTimer = setTimeout(function () {
-              renderTrailTimer = null;
-              if (isCurrentlyStreaming) scheduleUpdateUI(true);
-            }, minInterval);
-          }
-          return;
-        }
+        if (!force && now - lastRenderTime < 60) return;
         if (isRenderPending) return;
         isRenderPending = true;
-        if (renderTrailTimer) { clearTimeout(renderTrailTimer); renderTrailTimer = null; }
 
         requestAnimationFrame(() => {
           isRenderPending = false;
@@ -449,7 +434,6 @@ export default `  async function sendMessage() {
       setRetryNotice(null);
       if (!gotDone) throw streamError;
 
-      if (renderTrailTimer) { clearTimeout(renderTrailTimer); renderTrailTimer = null; }
       isCurrentlyStreaming = false;
       finishReasoning();
       // 没产生思考就整块移除，别留一个空的可展开胶囊占位

@@ -198,11 +198,7 @@ async function buildEvolveWeeklyReport(env, now) {
     Number(weekEnd.slice(0, 4)), Number(weekEnd.slice(5, 7)) - 1, Number(weekEnd.slice(8, 10)),
   ) + 24 * 3600 * 1000;
   const inWeeklyWindow = (t) => (t || 0) >= windowStartTs && (t || 0) < windowEndTs;
-  // 日聚合与提案文件互不依赖，并行读取省一个 R2 往返
-  const [days, proposalDoc] = await Promise.all([
-    loadRecentDays(env, ts, 14),
-    loadEvolveProposals(env).catch(() => ({ items: [] })),
-  ]);
+  const days = await loadRecentDays(env, ts, 14);
   const curKeys = new Set();
   const prevKeys = new Set();
   for (let i = 0; i < 7; i++) {
@@ -211,7 +207,13 @@ async function buildEvolveWeeklyReport(env, now) {
   }
   const cur = summarizeEvolveDays(days.filter(d => d && curKeys.has(d.date)));
   const prev = summarizeEvolveDays(days.filter(d => d && prevKeys.has(d.date)));
-  const items = Array.isArray(proposalDoc && proposalDoc.items) ? proposalDoc.items : [];
+  let items = [];
+  try {
+    const doc = await loadEvolveProposals(env);
+    items = Array.isArray(doc.items) ? doc.items : [];
+  } catch (e) {
+    items = [];
+  }
   // v7.31.0：KB 草稿（kind='kb-draft'）不是提案，不计入周报的
   // 新增/应用/回滚数，也不参与待审批最高分。
   const created = items.filter(p => p && p.kind !== 'kb-draft' && inWeeklyWindow(p.createdAt));
@@ -311,17 +313,18 @@ async function recordEvolveRound(env, event, ctx) {
   }
 }
 
-// 近 N 天的日聚合并行读取：各天互不依赖，旧版串行 7~14 次 R2 GET = 7~14 个 RTT；
-// 并行后总等待约等于 1 次 RTT，读次数与返回顺序（今天在前）保持不变。
 async function loadRecentDays(env, now, days) {
+  const list = [];
   const n = days > 0 ? days : 7;
-  const base = now || Date.now();
-  const keys = [];
   for (let i = 0; i < n; i++) {
-    keys.push(evolveDayKey(new Date(base - i * 24 * 3600 * 1000)));
+    const d = new Date((now || Date.now()) - i * 24 * 3600 * 1000);
+    const key = evolveDayKey(d);
+    try {
+      const day = await loadEvolveDay(env, key);
+      if (day) list.push(day);
+    } catch (e) {}
   }
-  const loaded = await Promise.all(keys.map(key => loadEvolveDay(env, key).catch(() => null)));
-  return loaded.filter(Boolean);
+  return list;
 }
 
 function dedupeKey(draft) {
@@ -491,14 +494,11 @@ async function runEvolveCycle(env, opts) {
   try {
     await flushEvolveBuffer(env, evolveBuffer);
   } catch (e) {}
-  // 日聚合与提案文件互不依赖：并行读，周期整体少一个 R2 往返
-  const [days, doc] = await Promise.all([
-    loadRecentDays(env, now, 7),
-    loadEvolveProposals(env),
-  ]);
+  const days = await loadRecentDays(env, now, 7);
   const summary = summarizeEvolveDays(days);
   const wrapReserveMs = parseInt(env && env.AGENT_WRAP_RESERVE_MS, 10);
   const toolTimeoutMs = parseInt(env && env.AGENT_TOOL_TIMEOUT_MS, 10);
+  const doc = await loadEvolveProposals(env);
   const items = Array.isArray(doc.items) ? doc.items.slice() : [];
   // v7.32.0：R1c 弱词升级的证据来源——已应用提案里的 weak 关键词
   // （即 overlay 生效中的弱词，同一来源；见 appliedWeakKeywords）。
@@ -1124,21 +1124,17 @@ function evolveRecentEffects(proposals, now) {
 
 async function evolveStatusText(env) {
   const now = Date.now();
-  // 近 14 天日聚合 / 提案配置（180 秒缓存）/ state 三路互不依赖，并行读；
-  // 旧版 14 天日聚合串行 + 随后两次串行读，管理员看状态要等十几个 RTT。
-  const [days, config, state] = await Promise.all([
-    loadRecentDays(env, now, 14),
-    loadEvolveConfig(env),
-    loadEvolveState(env).catch(() => ({ lastCycleAt: 0 })),
-  ]);
+  const days = await loadRecentDays(env, now, 14);
   // 周期与趋势的窗口仍是近 7 天；多读的 7 天只给上周对比用。
   const curKeys = new Set();
   for (let i = 0; i < 7; i++) curKeys.add(evolveDayKey(new Date(now - i * 24 * 3600 * 1000)));
   const recentDays = days.filter(d => d && curKeys.has(d.date));
   const summary = summarizeEvolveDays(recentDays);
+  const config = await loadEvolveConfig(env);
   const proposals = Array.isArray(config.proposals) ? config.proposals : [];
   const pending = proposals.filter(p => p.status === 'pending');
   const applied = proposals.filter(p => p.status === 'applied');
+  const state = await loadEvolveState(env).catch(() => ({ lastCycleAt: 0 }));
   const lines = [];
   lines.push('🧬 自我进化状态（近 7 天）');
   lines.push('');
