@@ -156,6 +156,15 @@ export async function memSnapshot(env, chatId) {
   return cloneSnap(entry.snap);
 }
 
+// 只读原始快照（性能优化）：wmGet / ltGet / arGet 各自都会把用到的层重新归一化成
+// 新对象（normalizeWm / dedupeEntries / normalizeArchive 都不修改入参），
+// 旧版三层各调一次 memSnapshot = 每轮把整份快照（L2 最多 240 + L3 最多 400 条）
+// 深拷贝 3 遍，纯属分配浪费。这里共享同一份只读快照，调用方不得修改返回对象。
+export async function memSnapshotRaw(env, chatId) {
+  const entry = await loadShared(env, memSafeId(chatId));
+  return entry.snap;
+}
+
 async function mutateNow(env, chatId, mutator) {
   let entry = await loadShared(env, chatId);
   for (let round = 0; round < CAS_ROUNDS; round++) {

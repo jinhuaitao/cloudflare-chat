@@ -81,7 +81,8 @@ async function readUpstreamMessage(resp, onDelta) {
       // 但窗口足够覆盖，无需每次重扫整段累积正文。
       if (!sawToolCalls) {
         const from = dsmlScanFrom > 20 ? dsmlScanFrom - 20 : 0;
-        if (/<\s*[|｜]\s*DSML/i.test(content.slice(from))) sawToolCalls = true;
+        // 快速排除：窗口内连 '<' 都没有就不可能构成 DSML 标记，省掉 slice + 正则
+        if (content.indexOf('<', from) !== -1 && /<\s*[|｜]\s*DSML/i.test(content.slice(from))) sawToolCalls = true;
         dsmlScanFrom = content.length;
       }
       if (!sawToolCalls) emit(d.content, 'content');

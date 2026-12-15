@@ -100,6 +100,11 @@ function getChannelConfig(env) {
   // 重复 → 用完整配置串 original，让同名模型的多个供应商各自成为独立选项。
   const models = [];
   const modelMap = new Map();
+  // 选择键 / 模型名 / 显示名三张索引：旧版 findModelEntry 每次最多线性扫 3 遍模型表，
+  // 而一轮对话里 buildAIRequest 会调用多次；改 Map 直查（重复项保留最先出现的，语义一致）。
+  const byKey = new Map();
+  const byId = new Map();
+  const byName = new Map();
   const idCount = new Map();
   for (const e of pending) {
     idCount.set(e.id, (idCount.get(e.id) || 0) + 1);
@@ -118,10 +123,13 @@ function getChannelConfig(env) {
     const channelHint = duplicated ? hostOf(e.url) : '';
     const meta = { key, id: e.id, name: e.name, channelHint, original: e.original };
     models.push(meta);
+    if (!byKey.has(key)) byKey.set(key, meta);
+    if (!byId.has(meta.id)) byId.set(meta.id, meta);
+    if (!byName.has(meta.name)) byName.set(meta.name, meta);
     modelMap.set(key, { ...meta, url: e.url, keys: e.keys });
   }
 
-  cachedConfig = { models, modelMap };
+  cachedConfig = { models, modelMap, byKey, byId, byName };
   return cachedConfig;
 }
 
@@ -143,9 +151,13 @@ function resetChannelConfigCache() {
 
 // 把各种历史 / 外部传入的模型标识统一解析成当前模型的元信息：
 // 依次匹配 key（选择键）→ id（旧版前端 localStorage、TG / 微信 / 断点续做里的裸模型名）→ name（显示名）
-function findModelEntry(models, value) {
+function findModelEntry(models, value, cfg) {
   if (value == null || value === '') return null;
   const v = String(value);
+  // 有索引时 O(1) 直查；没有（外部只传了 models 数组）时保留原来的线性扫描
+  if (cfg && cfg.byKey) {
+    return cfg.byKey.get(v) || cfg.byId.get(v) || cfg.byName.get(v) || null;
+  }
   return models.find(m => m.key === v)
     || models.find(m => m.id === v)
     || models.find(m => m.name === v)
@@ -160,13 +172,14 @@ function resolveModelKey(models, value) {
 // 提取共用的 AI 请求构建逻辑 (DRY原则)
 // v7.1.0：采用 Round-Robin 均匀轮询多 Key，并暴露 channelKeys 供上游 429/5xx 时自动切 Key 重试
 function buildAIRequest(env, requestedModel, messagesArray, isStream, tools) {
-  const { models, modelMap } = getChannelConfig(env);
+  const cfg = getChannelConfig(env);
+  const { models, modelMap } = cfg;
 
   if (models.length === 0) {
     return { error: "未配置任何可用模型。请在 Worker 的环境变量中设置 API_URL_1 / API_KEY_1 / MODEL_1（或 API_URL / API_KEY / MODEL），保存后重新部署一次。" };
   }
 
-  const found = findModelEntry(models, requestedModel) || models[0];
+  const found = findModelEntry(models, requestedModel, cfg) || models[0];
   const channel = modelMap.get(found.key);
   if (!channel || !channel.url) return { error: `模型 ${found.id} 对应的 API_URL 未配置或异常` };
 

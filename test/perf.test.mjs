@@ -528,3 +528,148 @@ test('收尾写入延后已接到 TG / 微信双端的四条回复路径', async
   // 回复分片复用 context_token，不再每片读一次 R2
   assert.ok(wx.includes('replyCtxToken === null'), 'wechat：回复分片未复用 context_token');
 });
+
+// ==================== 热点路径优化回归（渲染缓存 / ETag / 记忆快照 / 并行读） ====================
+
+function memR2(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    async get(key) {
+      if (!data.has(key)) return null;
+      const text = String(data.get(key));
+      return { key, size: text.length, etag: 'e' + text.length, text: async () => text };
+    },
+    async put(key, value) { data.set(key, String(value)); return { etag: 'e' + String(value).length }; },
+    async delete(key) { data.delete(key); },
+    async list() { return { objects: [], truncated: false }; },
+  };
+}
+
+test('首页 HTML 按通道配置缓存渲染，并支持 ETag 304', async () => {
+  const { default: worker } = await import('../_worker.js');
+  const { resetChannelConfigCache } = await import('../src/channel.js');
+  const ctx = { waitUntil() {} };
+  const env = {
+    API_URL_1: 'https://mock.local/v1/chat/completions',
+    API_KEY_1: 'k1',
+    MODEL_1: 'mock-model:Mock',
+  };
+  resetChannelConfigCache();
+  try {
+    const r1 = await worker.fetch(new Request('https://example.com/'), env, ctx);
+    assert.equal(r1.status, 200);
+    const etag = r1.headers.get('etag');
+    assert.ok(etag, '首页必须带 ETag');
+    assert.match(r1.headers.get('cache-control') || '', /no-cache/);
+    const html = await r1.text();
+    assert.ok(html.includes('<option value="mock-model" selected>Mock</option>'));
+    assert.equal(html.includes('{{MODEL_OPTIONS}}'), false, '占位符必须已替换');
+
+    const r2 = await worker.fetch(new Request('https://example.com/', { headers: { 'If-None-Match': etag } }), env, ctx);
+    assert.equal(r2.status, 304);
+    assert.equal(await r2.text(), '', '304 不得重传 150KB 页面');
+    assert.equal(r2.headers.get('etag'), etag);
+
+    // 通道配置变化后渲染缓存必须失效：新页面 + 新 ETag
+    resetChannelConfigCache();
+    const env2 = {
+      API_URL_1: 'https://mock.local/v1/chat/completions',
+      API_KEY_1: 'k1',
+      MODEL_1: 'other-model:Other',
+    };
+    const r3 = await worker.fetch(new Request('https://example.com/'), env2, ctx);
+    assert.notEqual(r3.headers.get('etag'), etag);
+    assert.ok((await r3.text()).includes('<option value="other-model" selected>Other</option>'));
+  } finally {
+    resetChannelConfigCache();
+  }
+});
+
+test('/sw.js 渲染结果按版本缓存并支持 ETag 304', async () => {
+  const { default: worker } = await import('../_worker.js');
+  const r1 = await worker.fetch(new Request('https://example.com/sw.js'), {}, {});
+  assert.equal(r1.status, 200);
+  const etag = r1.headers.get('etag');
+  assert.ok(etag, 'SW 必须带 ETag');
+  const js = await r1.text();
+  assert.equal(js.includes('{{PWA_VERSION}}'), false, '版本占位符必须已替换');
+  const r2 = await worker.fetch(new Request('https://example.com/sw.js', { headers: { 'If-None-Match': etag } }), {}, {});
+  assert.equal(r2.status, 304);
+});
+
+test('记忆层读取不共享可变引用：修改返回对象不会污染缓存', async () => {
+  const { ltSave, ltGet } = await import('../src/memory/longterm.js');
+  const { arPush, arGet } = await import('../src/memory/archive.js');
+  const { wmPin, wmGet } = await import('../src/memory/working.js');
+  const env = { R2: memR2() };
+  const id = 'perf-mem-snapshot';
+  await wmPin(env, id, '本会话固定项');
+  await ltSave(env, id, '用户的猫叫汤圆');
+  await arPush(env, id, [{ type: 'memory', text: '归档内容', ts: 1 }]);
+
+  const lt1 = await ltGet(env, id);
+  lt1[0].fact = '被调用方篡改';
+  const ar1 = await arGet(env, id);
+  ar1.items[0].text = '被篡改';
+  const wm1 = await wmGet(env, id);
+  wm1.pins[0].text = '被篡改';
+
+  assert.equal((await ltGet(env, id))[0].fact, '用户的猫叫汤圆');
+  assert.equal((await arGet(env, id)).items[0].text, '归档内容');
+  assert.equal((await wmGet(env, id)).pins[0].text, '本会话固定项');
+});
+
+test('memoryPromptBlock 复用 memoryLoad 的 L2 命中列表，与现场重算结果一致', async () => {
+  const { ltSave } = await import('../src/memory/longterm.js');
+  const { memoryLoad, memoryPromptBlock } = await import('../src/memory/index.js');
+  const env = { R2: memR2() };
+  const id = 'perf-prompt-reuse';
+  await ltSave(env, id, '用户的猫叫汤圆', { kind: 'pref', weight: 5 });
+  await ltSave(env, id, '用户在杭州工作');
+
+  const bundle = await memoryLoad(env, id, '汤圆');
+  const reused = memoryPromptBlock(bundle, '汤圆');
+  const fresh = memoryPromptBlock({ ...bundle, l2Picked: undefined, l2Query: undefined }, '汤圆');
+  assert.equal(reused, fresh, '同查询必须复用同一份命中列表且渲染一致');
+  assert.ok(reused.includes('用户的猫叫汤圆'));
+
+  const otherReused = memoryPromptBlock(bundle, '杭州');
+  const otherFresh = memoryPromptBlock({ ...bundle, l2Picked: undefined, l2Query: undefined }, '杭州');
+  assert.equal(otherReused, otherFresh, '提问不一致时必须回退到现场重排');
+});
+
+test('loadRecentDays 并行读取多天日聚合且保持日期顺序', async () => {
+  const { loadRecentDays } = await import('../src/evolve/index.js');
+  let active = 0;
+  let maxActive = 0;
+  const r2 = {
+    async get(key) {
+      active += 1;
+      if (active > maxActive) maxActive = active;
+      await new Promise(r => setTimeout(r, 5));
+      active -= 1;
+      const m = /(\d{4}-\d{2}-\d{2})/.exec(key);
+      const date = m ? m[1] : '';
+      return { text: async () => JSON.stringify({ date, total: 1 }) };
+    },
+  };
+  const now = Date.UTC(2026, 0, 10, 12);
+  const days = await loadRecentDays({ R2: r2 }, now, 7);
+  assert.equal(days.length, 7);
+  assert.ok(maxActive >= 7, '各天日聚合应并行读取，实际最大并发 ' + maxActive);
+  for (let i = 1; i < days.length; i++) {
+    assert.ok(days[i - 1].date > days[i].date, '返回顺序必须保持今天在前');
+  }
+});
+
+test('限流窗口原地清理过期记录，行为与旧版一致', async () => {
+  const { hitRateLimit } = await import('../src/rate-limit.js');
+  const env = { RATE_LIMIT_PER_MIN: '2' };
+  const req = new Request('https://example.com/api/chat', { headers: { 'CF-Connecting-IP': '203.0.113.9' } });
+  assert.equal(hitRateLimit(req, env), false);
+  assert.equal(hitRateLimit(req, env), false);
+  assert.equal(hitRateLimit(req, env), true, '超过每分钟配额必须拒绝');
+  const req2 = new Request('https://example.com/api/chat', { headers: { 'CF-Connecting-IP': '203.0.113.10' } });
+  assert.equal(hitRateLimit(req2, env), false, '不同 IP 互不影响');
+});

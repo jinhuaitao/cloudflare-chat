@@ -39,10 +39,13 @@ export async function memoryLoad(env, chatId, query, opts) {
 
   // 命中计数只更新内存缓存，搭每轮 L1 写入免费落盘（store.js 合并单对象的红利），
   // 让"常被用到的事实"在后续淘汰中更抗跌，且重启不再清零
+  // 这里算出的 L2 命中列表随 bundle 带给 memoryPromptBlock 复用：
+  // 同一轮同一句提问不再把 240 条记忆重新打分排序一遍。
+  let l2Picked = [];
   if (lt.length) {
     try {
-      const picked = pickLongterm(lt, query, budgets.L2);
-      await ltTouch(env, chatId, picked.map(m => m.fact));
+      l2Picked = pickLongterm(lt, query, budgets.L2);
+      await ltTouch(env, chatId, l2Picked.map(m => m.fact));
     } catch (e) {}
   }
 
@@ -52,6 +55,9 @@ export async function memoryLoad(env, chatId, query, opts) {
     archive: ar,
     budgets: budgets,
     query: String(query || ''),
+    // 仅作同轮渲染复用（memoryPromptBlock 校验 query 一致才使用），不改变既有字段
+    l2Picked: l2Picked,
+    l2Query: String(query || ''),
     stats: {
       l1Items: Array.isArray(wm.items) ? wm.items.length : 0,
       l1Pins: Array.isArray(wm.pins) ? wm.pins.length : 0,
@@ -97,7 +103,10 @@ export function memoryPromptBlock(bundle, query) {
 
   // L2
   const lt = Array.isArray(bundle.longterm) ? bundle.longterm : [];
-  const pickedLt = lt.length ? pickLongterm(lt, q, budget.L2) : [];
+  // 复用 memoryLoad 已按同一句提问算好的命中列表；提问不一致（如直接调用方另传 query）
+  // 或 bundle 不是 memoryLoad 产出的（无 l2Picked 字段）时回退到现场排序。
+  const reusePicked = Array.isArray(bundle.l2Picked) && bundle.l2Query === String(q || '');
+  const pickedLt = lt.length ? (reusePicked ? bundle.l2Picked : pickLongterm(lt, q, budget.L2)) : [];
   if (pickedLt.length) {
     const lines = pickedLt.map(m => {
       const label = m.kind && m.kind !== 'fact' ? '[' + (MEM_KIND_LABEL[m.kind] || m.kind) + '·权重' + (m.weight || 3) + '] ' : '';

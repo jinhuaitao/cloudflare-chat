@@ -10,8 +10,18 @@ function hitRateLimit(request, env) {
     || (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim()
     || 'unknown';
   const now = Date.now();
-  let arr = rateLimitMap.get(ip) || [];
-  arr = arr.filter(t => now - t < 60000);
+  const cutoff = now - 60000;
+  // 原地压缩过期时间戳：旧版每次请求都 filter 分配一个新数组，热路径上纯属垃圾
+  let arr = rateLimitMap.get(ip);
+  if (arr) {
+    let w = 0;
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i] > cutoff) arr[w++] = arr[i];
+    }
+    arr.length = w;
+  } else {
+    arr = [];
+  }
   if (arr.length >= perMin) return true;
   arr.push(now);
   // v6.9.5：先 delete 再 set，利用 Map 原生插入序维护最近活跃（LRU）顺序，

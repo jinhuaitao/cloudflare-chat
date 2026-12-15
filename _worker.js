@@ -18,6 +18,55 @@ import { SW_JS } from './src/pwa/service-worker.js';
 import { getPwaVersion } from './src/pwa/version.js';
 import { HTML_CONTENT } from './src/ui/index.js';
 
+// 首页 HTML 与 Service Worker 的渲染缓存（性能优化）：
+// HTML_CONTENT 有 150KB+，旧版每次访问都做两次全串 replaceAll 并分配一份新字符串；
+// 实际只有「模型下拉框」随通道配置变化，SW 只有版本号变化。按配置对象 / 版本缓存后，
+// 命中时零字符串拷贝，配合 ETag + If-None-Match 让重复访问直接拿 304（零响应体）。
+function shortHash(s) {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+let homeCache = null; // { cfg, html, etag }
+function renderHomePage(env) {
+  const cfg = getChannelConfig(env);
+  if (homeCache && homeCache.cfg === cfg) return homeCache;
+  const { models } = cfg;
+
+  const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  let optionsHtml = '';
+  for (let i = 0; i < models.length; i++) {
+    const item = models[i];
+    let displayName = item.name;
+    if (!item.original.includes(':')) {
+      displayName = item.id.length > 24 ? item.id.substring(0, 22) + '...' : item.id;
+    }
+    // 同名模型来自不同通道时补主机名 —— 否则下拉框里会出现两个完全一样的选项
+    if (item.channelHint) displayName += ' · ' + item.channelHint;
+    optionsHtml += `<option value="${escHtml(item.key)}" ${i === 0 ? 'selected' : ''}>${escHtml(displayName)}</option>`;
+  }
+
+  if (models.length === 0) {
+    optionsHtml = '<option value="" disabled selected>未配置模型，请检查环境变量</option>';
+  }
+
+  const html = HTML_CONTENT.replaceAll('{{MODEL_OPTIONS}}', optionsHtml).replaceAll('{{APP_VERSION}}', APP_VERSION);
+  const etag = '"' + APP_VERSION + '-' + shortHash(optionsHtml) + '"';
+  homeCache = { cfg, html, etag };
+  return homeCache;
+}
+
+let swCache = null; // { version, js, etag }
+function renderServiceWorker() {
+  const version = getPwaVersion();
+  if (swCache && swCache.version === version) return swCache;
+  const js = SW_JS.replaceAll('{{PWA_VERSION}}', version);
+  swCache = { version, js, etag: '"' + version + '-' + shortHash(js) + '"' };
+  return swCache;
+}
+
 // CORS_ORIGIN 跨域白名单：配置为完整域名列表（多个域名用逗号分隔）后，
 // Access-Control-Allow-Origin 只回显名单内的 Origin，
 // 名单外的跨站请求拿不到 CORS 头 —— 别的网站即使拿到了泄露的访问令牌，
@@ -44,7 +93,12 @@ async function routeRequest(request, env, ctx) {
     }
 
     if (request.method === 'GET' && url.pathname === '/sw.js') {
-      return new Response(SW_JS.replaceAll('{{PWA_VERSION}}', getPwaVersion()), { headers: SW_HEADERS });
+      const sw = renderServiceWorker();
+      const headers = { ...SW_HEADERS, 'ETag': sw.etag };
+      if (request.headers.get('If-None-Match') === sw.etag) {
+        return new Response(null, { status: 304, headers });
+      }
+      return new Response(sw.js, { headers });
     }
 
     if (request.method === 'GET' && ICON_B64[url.pathname]) {
@@ -161,28 +215,13 @@ async function routeRequest(request, env, ctx) {
     }
 
     if (request.method === 'GET' && url.pathname === '/') {
-      const { models } = getChannelConfig(env);
-
-      const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-
-      let optionsHtml = '';
-      for (let i = 0; i < models.length; i++) {
-        const item = models[i];
-        let displayName = item.name;
-        if (!item.original.includes(':')) {
-          displayName = item.id.length > 24 ? item.id.substring(0, 22) + '...' : item.id;
-        }
-        // 同名模型来自不同通道时补主机名 —— 否则下拉框里会出现两个完全一样的选项
-        if (item.channelHint) displayName += ' · ' + item.channelHint;
-        optionsHtml += `<option value="${escHtml(item.key)}" ${i === 0 ? 'selected' : ''}>${escHtml(displayName)}</option>`;
+      const page = renderHomePage(env);
+      const headers = { ...HTML_HEADERS, 'ETag': page.etag };
+      // 条件请求：浏览器带着上次的 ETag 回来时直接 304，不重传 150KB 页面
+      if (request.headers.get('If-None-Match') === page.etag) {
+        return new Response(null, { status: 304, headers });
       }
-
-      if (models.length === 0) {
-        optionsHtml = '<option value="" disabled selected>未配置模型，请检查环境变量</option>';
-      }
-
-      const html = HTML_CONTENT.replaceAll('{{MODEL_OPTIONS}}', optionsHtml).replaceAll('{{APP_VERSION}}', APP_VERSION);
-      return new Response(html, { headers: HTML_HEADERS });
+      return new Response(page.html, { headers });
     }
 
     // Telegram Bot Webhook：命令、Agent 对话与回复发送都在该模块内处理
