@@ -424,12 +424,33 @@ async function toolReadDoc(env, args, maxChars) {
   // 但尾部的"请传 offset=8000"是按 8000 算的，模型照着翻页就会跳过中间 4000 字。
   // 现在由工具自己按预算切片，nextOffset 始终与实际返回的内容对齐。
   const MAX = Math.max(600, Math.min(8000, (maxChars > 0 ? maxChars : 8000)));
+  const sortByUpdated = (list) => list.slice().sort((a, b) => {
+    const ta = Date.parse(a.updated_at || '') || 0;
+    const tb = Date.parse(b.updated_at || '') || 0;
+    return tb - ta;
+  });
   let hit = kbFindRegEntry(reg, query);
+  let preSearch = null;
+  let preSearchOrdered = null;
   if (!hit) {
-    // v7.11.1：索引可能落后于实际文件（别的实例刚写入、旧版本遗留）。
-    // 未命中时自动核对；30 秒内复用成功核对，避免每次正文检索都 list。
-    reg = await kbGetRegistry(env, { verify: 'auto' });
-    hit = kbFindRegEntry(reg, query);
+    // v7.11.1：索引可能落后于实际文件（别的实例刚写入、旧版本遗留）。未命中时自动核对；
+    // 30 秒内复用成功核对，避免每次正文检索都 list。
+    // 读取加速：索引核对（窗口到期时会触发一次 Class A 的 LIST / 漂移重建）与全库正文检索
+    // 互不依赖，并行发起 —— 旧版先 await 核对结果再开始检索，窗口到期时白等一个 LIST 往返。
+    preSearchOrdered = sortByUpdated(reg);
+    preSearch = kbSearchDocBodyEx(env, preSearchOrdered, query).catch(() => null);
+    const verified = await kbGetRegistry(env, { verify: 'auto' }).catch(() => reg);
+    const afterHit = kbFindRegEntry(verified, query);
+    if (afterHit) {
+      // 核对补回了标题匹配的文档：直接读它（并行检索结果作废，已挂 catch 不会未处理拒绝）
+      hit = afterHit;
+      reg = verified;
+      preSearch = null;
+    } else if (registryEntriesDiffer(reg, verified)) {
+      // 核对期间索引被补回/重建：旧表上的检索结果不完整，按新表重新检索
+      reg = verified;
+      preSearch = null;
+    }
   }
   if (hit) {
     // 注册表带字符数时先判越界：不用为了一个非法 offset 把整篇文档读进内存
@@ -454,12 +475,9 @@ async function toolReadDoc(env, args, maxChars) {
     return '【知识库文档《' + (hit.title || hit.file) + '》' + tagNote + '】\n' + slice + note;
   }
   // 标题无命中 → 全文多关键词相关性检索（v7.7.0 覆盖全库，按更新时间优先，带时间预算）
-  const ordered = reg.slice().sort((a, b) => {
-    const ta = Date.parse(a.updated_at || '') || 0;
-    const tb = Date.parse(b.updated_at || '') || 0;
-    return tb - ta;
-  });
-  const res = await kbSearchDocBodyEx(env, ordered, query);
+  const ordered = preSearch ? preSearchOrdered : sortByUpdated(reg);
+  const res = (preSearch ? await preSearch : await kbSearchDocBodyEx(env, ordered, query))
+    || { snippet: null, scanned: 0, skipped: 0, total: ordered.length };
   if (res.snippet) return res.snippet;
   if (res.skipped > 0) {
     return '未在已检索的 ' + res.scanned + ' 篇文档中找到包含"' + query + '"的内容（知识库共 ' + res.total
@@ -468,6 +486,19 @@ async function toolReadDoc(env, args, maxChars) {
   }
   return '未找到标题或正文包含"' + query + '"的文档。现有文档：\n' +
     ordered.slice(0, 60).map(e => '- ' + (e.title || e.file)).join('\n');
+}
+
+// 注册表内容是否变化（核对前后对比）：kbGetRegistry 每次返回新数组副本，
+// 不能按引用比较；只比对会影响读取/检索结果的字段（文件名 / 标题 / 更新时间）。
+function registryEntriesDiffer(a, b) {
+  if (a === b) return false;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] || {};
+    const y = b[i] || {};
+    if (x.file !== y.file || x.title !== y.title || x.updated_at !== y.updated_at) return true;
+  }
+  return false;
 }
 
 // v7.1.0 全文多关键词相关性检索（带 L1 缓存与词频/标题饱和度加权）：
@@ -488,6 +519,9 @@ async function kbSearchDocBodyEx(env, entries, query) {
 
   const longTokens = tokens.filter(t => t.length >= 2);
   const hasLongTokenInQuery = longTokens.length > 0;
+  // 候选窗口探测顺序：短词（2-gram）通常更常见，先探测它们能在高频词文档上快速判定
+  // 「密集 → 退回全窗口扫描」，避免先对一个很长且不存在的整段词做整篇 indexOf。
+  const probeTokens = hasLongTokenInQuery ? longTokens.slice().sort((a, b) => a.length - b.length) : [];
   const deadline = Date.now() + KB_SEARCH_BUDGET_MS;
   let scanned = 0;
   let skipped = 0;
@@ -502,15 +536,6 @@ async function kbSearchDocBodyEx(env, entries, query) {
       const doc = await kbReadDocForSearch(env, k, entry && entry.updated_at);
       if (!doc) return null;
       const lower = doc.lower;
-
-      // 长词一个都没出现 → 整篇不可能命中窗口打分，直接跳过（避免逐窗口扫描大文档）
-      if (hasLongTokenInQuery) {
-        let any = false;
-        for (const tk of longTokens) {
-          if (lower.indexOf(tk) !== -1) { any = true; break; }
-        }
-        if (!any) return null;
-      }
 
       // 标题相关性加成
       let titleBonus = 0;
@@ -528,9 +553,46 @@ async function kbSearchDocBodyEx(env, entries, query) {
       if (!tokens.length) return null;
       const WIN = 1200;
       const STEP = 800;
+      // 候选窗口裁剪：查询含长词（≥2 字符）时，只有包含某个长词起始位置的窗口才可能得分
+      // （matchedLongTokens === 0 的窗口本来就会被跳过）。旧版对整篇文档每个步长都切 1200 字
+      // 子串再逐词 indexOf：20 万字文档 = 250 个窗口 × 全部词；现在只评估长词命中点所在的
+      // 1~2 个窗口（稀有词从 250 个窗口降到个位数），长词密集时退回全窗口扫描。
+      // 候选窗口按位置升序评估，与旧版顺序一致，同分时仍取最靠前的窗口（bestPos 不变）。
+      // 这一步同时承担「长词一个都没出现 → 直接跳过整篇」的预检：候选为空即无命中。
+      const totalWindows = Math.ceil(lower.length / STEP);
+      const positions = [];
+      if (hasLongTokenInQuery) {
+        const cand = new Set();
+        let dense = false;
+        let occSeen = 0;
+        for (const tk of probeTokens) {
+          let i = lower.indexOf(tk);
+          while (i !== -1) {
+            const k = Math.floor(i / STEP);
+            cand.add(k * STEP);
+            // 窗口 k-1 覆盖到 (k-1)*800+1200 = k*800+400：起始偏移 r < 400 时它也包含 i
+            if (k > 0 && i - k * STEP < WIN - STEP) cand.add((k - 1) * STEP);
+            occSeen += 1;
+            // 出现次数超过窗口总数（或候选已覆盖全部窗口）→ 高频词，直接退回全窗口扫描，
+            // 避免把整篇文档的每个出现位置都扫一遍
+            if (cand.size >= totalWindows || occSeen > totalWindows) { dense = true; break; }
+            i = lower.indexOf(tk, i + 1);
+          }
+          if (dense) break;
+        }
+        if (dense) {
+          for (let pos = 0; pos < lower.length; pos += STEP) positions.push(pos);
+        } else if (cand.size) {
+          for (const p of Array.from(cand).sort((a, b) => a - b)) positions.push(p);
+        } else {
+          return null; // 所有长词都不在正文里：整篇不可能命中窗口打分
+        }
+      } else {
+        for (let pos = 0; pos < lower.length; pos += STEP) positions.push(pos);
+      }
       let bestScore = 0;
       let bestPos = -1;
-      for (let pos = 0; pos < lower.length; pos += STEP) {
+      for (const pos of positions) {
         const winText = lower.slice(pos, pos + WIN);
         let score = titleBonus;
         let matchedLongTokens = 0;

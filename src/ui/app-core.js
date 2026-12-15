@@ -78,6 +78,14 @@ export default `<script>
              '</div>';
     };
 
+    // 外链统一新标签页打开：聊天里点参考链接不会把当前对话冲掉
+    renderer.link = function(href, title, text) {
+      if (href === null || href === undefined) return text;
+      var safeHref = String(href).replace(/"/g, '&quot;');
+      var titleAttr = title ? ' title="' + String(title).replace(/"/g, '&quot;') + '"' : '';
+      return '<a href="' + safeHref + '"' + titleAttr + ' target="_blank" rel="noopener noreferrer">' + text + '</a>';
+    };
+
     marked.setOptions({ breaks: true, renderer: renderer });
   }
 

@@ -9,6 +9,7 @@ import { rankLongterm } from '../src/memory/longterm.js';
 import { memTokens } from '../src/memory/layers.js';
 import { trimAgentMessages } from '../src/agent/stability.js';
 import { buildAIRequest, resetChannelConfigCache } from '../src/channel.js';
+import { kbSearchDocBodyEx, docSearchTokens } from '../src/kb/doc-tools.js';
 
 function bench(name, fn, n = 100) {
   fn();
@@ -79,3 +80,62 @@ bench('buildAIRequest + JSON.stringify：41 条消息', () => {
   const cfg = buildAIRequest(chatEnv, 'm', msgs, true, []);
   return JSON.stringify(cfg.payload);
 }, 200);
+
+// 5) 知识库全文检索（正文已命中 L1 缓存，纯 CPU）：当前全链路 vs 旧版窗口打分参考值
+const kbData = new Map();
+const kbEntries = [];
+for (let i = 0; i < 20; i++) {
+  const body = '---\ntitle: "文档' + i + '"\n---\n\n' + '普通内容 '.repeat(2500) + (i === 19 ? ' 星轨引擎 独有锚点' : '');
+  kbData.set('kb/docs/doc' + i + '.md', body);
+  kbEntries.push({ file: 'doc' + i + '.md', title: '文档' + i, updated_at: 'v1' });
+}
+const kbEnv = {
+  R2: {
+    async get(key) {
+      if (!kbData.has(key)) return null;
+      const text = String(kbData.get(key));
+      return { key, size: text.length, etag: 'e', text: async () => text };
+    },
+    async put() { return { etag: 'e' }; },
+    async list() { return { objects: [], truncated: false }; },
+  },
+};
+// 旧算法窗口打分副本（仅打分本身，不含包装开销）：对每个 800 字步长窗口都切 1200 字子串再逐词 indexOf
+function oldWindowScan(lower, query, titleLower) {
+  const tokens = docSearchTokens(query);
+  const WIN = 1200, STEP = 800;
+  let titleBonus = 0;
+  for (const tk of tokens) if (tk.length >= 2 && titleLower.indexOf(tk) !== -1) titleBonus += tk.length * 4;
+  let bestScore = 0, bestPos = -1;
+  for (let pos = 0; pos < lower.length; pos += STEP) {
+    const winText = lower.slice(pos, pos + WIN);
+    let score = titleBonus, matchedLongTokens = 0;
+    for (const tk of tokens) {
+      const idx = winText.indexOf(tk);
+      if (idx !== -1) {
+        let occ = 1, nextFrom = idx + tk.length;
+        while (occ < 4) { const nxt = winText.indexOf(tk, nextFrom); if (nxt === -1) break; occ++; nextFrom = nxt + tk.length; }
+        const tfWeight = 1 + (occ - 1) * 0.3;
+        if (tk.length >= 2) { score += tk.length * 3 * tfWeight; matchedLongTokens++; } else score += 1;
+      }
+    }
+    if (matchedLongTokens === 0) continue;
+    if (score > bestScore) { bestScore = score; bestPos = pos; }
+  }
+  return { bestScore, bestPos };
+}
+const bigDoc = '---\ntitle: "大文档"\n---\n' + '普通内容 '.repeat(40000) + ' 星轨引擎';
+const bigEnv = { R2: { ...kbEnv.R2, async get(key) { const text = bigDoc; return { key, size: text.length, etag: 'e', text: async () => text }; } } };
+const bigEntries = [{ file: 'big.md', title: '大文档', updated_at: 'v1' }];
+const bigLower = bigDoc.toLowerCase();
+async function benchKb(label, fn, n = 20) {
+  await fn(0);
+  const t0 = performance.now();
+  for (let i = 1; i <= n; i++) await fn(i);
+  console.log(label.padEnd(52), ((performance.now() - t0) / n).toFixed(3) + ' ms/op');
+}
+await benchKb('KB 检索 20 篇×20k 稀有词（全链路，现在）', async (i) => kbSearchDocBodyEx(kbEnv, kbEntries, '星轨引擎' + i));
+await benchKb('KB 检索 20 篇×20k 高频词（全链路，现在）', async (i) => kbSearchDocBodyEx(kbEnv, kbEntries, '普通内容' + i));
+await benchKb('KB 检索 1 篇×200k 稀有词（全链路，现在）', async (i) => kbSearchDocBodyEx(bigEnv, bigEntries, '星轨引擎' + i));
+await benchKb('参考：旧窗口打分 1 篇×200k 稀有词（仅打分）', async (i) => oldWindowScan(bigLower, '星轨引擎' + i, '大文档'));
+await benchKb('参考：旧窗口打分 1 篇×200k 高频词（仅打分）', async (i) => oldWindowScan(bigLower, '普通内容' + i, '大文档'));

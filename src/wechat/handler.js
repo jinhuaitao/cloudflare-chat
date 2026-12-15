@@ -30,6 +30,7 @@ import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
 import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
+import { prefetchAgentContext } from '../agent/prefetch.js';
 import { readErrorBody } from '../agent/stability.js';
 import { toolSaveDoc, toolListDocs, toolReadDoc, toolDeleteDoc, kbSearchDocBody,
   kbReadDocTextCached } from '../kb/doc-tools.js';
@@ -586,13 +587,15 @@ const SUPPORTED_DOC_EXT_RE = /\.(md|markdown|txt|csv|tsv|json|jsonl|log|py|js|mj
 
 // 读取全部知识库文档列表与正文（供网页端自动同步展示）
 // v7.7.0：复用 Agent 的 L1 正文缓存，并按 6 路并发读取（旧版逐篇串行 get，30 篇要等 30 个往返）
+// 读取加速：并发提到 10（与全文检索同档），30 篇冷读从 5 个 RTT 波次降到 3 个；
+// 传入注册表 updated_at 做版本校验，别的实例改过正文时自动失效重读。
 async function loadAllKbDocsForSync(env) {
   if (!env || !env.R2) return [];
   try {
     const reg = await kbGetRegistry(env);
     if (!Array.isArray(reg) || !reg.length) return [];
-    return await mapLimit(reg.slice(0, 30), 6, async (entry) => {
-      const text = (await kbReadDocTextCached(env, KB_DOCS_PREFIX + entry.file)) || '';
+    return await mapLimit(reg.slice(0, 30), 10, async (entry) => {
+      const text = (await kbReadDocTextCached(env, KB_DOCS_PREFIX + entry.file, entry.updated_at)) || '';
       const cleanBody = text.replace(/^---[\s\S]*?---\s*/, '').trim();
       return {
         file: entry.file,
@@ -825,6 +828,9 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
     // 口令消息不预取，避免 /clear 之类路径多打无用的 R2 GET。
     const preModePromise = cmd ? null : agentGetMode(env, chatId);
     const preHistoryPromise = cmd ? null : tgGetHistory(env, chatId);
+    // 冷启动预热：记忆 / 注册表 / 人格 / 进化配置与上面三项互不依赖，提前发起（不 await），
+    // 首轮 tgAgentChat 的加载直接命中在飞请求或内存缓存，冷缓存时少等一个 R2 往返波次
+    if (!cmd) prefetchAgentContext(env, chatId);
 
     let targetModelId = mapGetBounded(wxUserModels, chatId, env && env.R2 ? wxUserModelsExp : null);
     if (!targetModelId) {
@@ -1660,13 +1666,22 @@ async function runWechatPollCycle(env, opts) {
       totalReceived += msgs.length;
 
       if (msgs.length > 0) {
+        const tokenWrites = [];
         for (const rawM of msgs) {
           try {
             const p = extractWechatMessageContent(rawM);
             if (p && p.isUserMsg && p.fromUserId && p.contextToken) {
-              await saveWxContextToken(env, p.fromUserId, p.contextToken);
+              // 内存缓存已同步更新（processWechatMessage 会直接命中），
+              // 落盘不必挡在消息处理之前：旧版每条消息先等 2 个 R2 PUT 才进入分发
+              tokenWrites.push(saveWxContextToken(env, p.fromUserId, p.contextToken).catch(() => {}));
             }
           } catch (e) {}
+        }
+        if (tokenWrites.length) {
+          const allWrites = Promise.all(tokenWrites);
+          if (opts.ctx && typeof opts.ctx.waitUntil === 'function') {
+            try { opts.ctx.waitUntil(allWrites); } catch (e) {}
+          }
         }
         pendingMsgs.push(...msgs);
         break;
@@ -1675,14 +1690,17 @@ async function runWechatPollCycle(env, opts) {
       if (opts.singleShot) break;
     }
 
-    // 18s 轮询阶段完成：立即释放锁并并发启动下一棒接力握手（此时距 30s 强杀线还有 12s 余量，100% 稳定交棒）
-    await startUnlockAndRelay(true);
+    // 18s 轮询阶段完成：立即释放锁并并发启动下一棒接力握手（此时距 30s 强杀线还有 12s 余量，100% 稳定交棒）。
+    // 不 await：释放锁是一次 R2 操作，旧版等它完成才处理刚收到的消息，白白推迟首字；
+    // 释放锁与消息分发互不依赖，同时进行。
+    const unlockTask = startUnlockAndRelay(true);
 
     if (pendingMsgs.length > 0) {
       const elapsedMs = Date.now() - cycleStartAt;
       totalProcessed += await dispatchOrProcessMessages(env, creds, pendingMsgs, effOrigin, elapsedMs, opts.ctx);
     }
 
+    await unlockTask;
     if (relayTaskPromise) {
       await relayTaskPromise;
     }

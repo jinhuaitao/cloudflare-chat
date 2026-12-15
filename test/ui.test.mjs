@@ -196,3 +196,30 @@ test('app-kb.js 需要的 DOM 节点与接口都已接线', () => {
   assert.ok(HTML_CONTENT.includes('/api/kb/list'), '知识库面板脚本未被拼入页面');
   assert.ok(HTML_CONTENT.includes('kbLoadList'), '知识库面板脚本未被拼入页面');
 });
+
+// ==================== 回复排版（AI 消息 Markdown 样式） ====================
+
+test('回复排版样式完整：标题层级 / 引用 / 行内代码 / 表格 / 代码块 / 图片', () => {
+  for (const sel of [
+    '.markdown-body h3::before',
+    '.markdown-body blockquote {',
+    '.markdown-body code {',
+    '.markdown-body tbody tr:hover td',
+    '.markdown-body img {',
+    '.code-header > span:first-child::before',
+    '.code-wrapper pre code {',
+  ]) {
+    assert.ok(HTML_CONTENT.includes(sel), '缺少回复排版样式：' + sel);
+  }
+  // 新增的排版色必须浅色/深色主题都有定义，避免深色模式下表格/引用看不清
+  for (const v of ['--md-strong', '--md-quote-bg', '--md-code-bg', '--md-th-bg', '--md-row-hover']) {
+    const count = (HTML_CONTENT.match(new RegExp(v + ':', 'g')) || []).length;
+    assert.ok(count >= 2, '排版变量 ' + v + ' 应同时定义浅色与深色两套值（实际 ' + count + ' 处）');
+  }
+});
+
+test('Markdown 外链在新标签页打开且带 noopener', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.ok(inline.includes('renderer.link = function(href, title, text)'), '缺少外链渲染器');
+  assert.ok(inline.includes('target="_blank" rel="noopener noreferrer"'), '外链应新标签打开并带 noopener');
+});

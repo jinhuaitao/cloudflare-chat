@@ -542,7 +542,10 @@ function memR2(initial = {}) {
     },
     async put(key, value) { data.set(key, String(value)); return { etag: 'e' + String(value).length }; },
     async delete(key) { data.delete(key); },
-    async list() { return { objects: [], truncated: false }; },
+    async list({ prefix = '' } = {}) {
+      const objects = [...data.keys()].filter(k => k.startsWith(prefix)).map(k => ({ key: k, size: String(data.get(k)).length }));
+      return { objects, truncated: false };
+    },
   };
 }
 
@@ -743,4 +746,154 @@ test('safeHtml 渲染结果有界缓存，且流式期间不缓存（避免丢�
     '缓存命中必须只在非流式阶段生效');
   assert.ok(HTML_CONTENT.includes('if (safeHtmlCache.size >= 60) safeHtmlCache.clear();'),
     '缓存必须有容量上限');
+});
+
+test('冷启动预热：prefetchAgentContext 提前发起读取，后续加载不再新增 R2 GET', async () => {
+  const { prefetchAgentContext } = await import('../src/agent/prefetch.js');
+  const { wmGet } = await import('../src/memory/index.js');
+  const { kbGetRegistry } = await import('../src/kb/registry.js');
+  const { agentGetPersona } = await import('../src/agent/mode.js');
+  const { loadEvolveConfig } = await import('../src/evolve/store.js');
+  const gets = [];
+  const data = new Map([
+    ['kb/mem3/pref-chat.json', JSON.stringify({
+      v: 2, chatId: 'pref-chat',
+      work: { updatedAt: Date.now(), items: [], pins: [] }, long: [], archive: { items: [] },
+    })],
+    ['kb/docs/registry.json', '[]'],
+    ['kb/evolve/proposals.json', JSON.stringify({ v: 1, items: [], audit: [] })],
+  ]);
+  const r2 = {
+    async get(key) {
+      gets.push(key);
+      if (!data.has(key)) return null;
+      const text = String(data.get(key));
+      return { key, size: text.length, etag: 'e' + key.length, text: async () => text };
+    },
+    async put() { return { etag: 'e' }; },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const env = { R2: r2 };
+  prefetchAgentContext(env, 'pref-chat');
+  await new Promise(r => setTimeout(r, 20));
+  const before = gets.length;
+  assert.ok(before >= 3, '预热应发起多路读取，实际：' + gets.join(','));
+  await Promise.all([
+    wmGet(env, 'pref-chat'),
+    kbGetRegistry(env),
+    agentGetPersona(env, 'pref-chat'),
+    loadEvolveConfig(env),
+  ]);
+  assert.equal(gets.length, before, '预热完成后加载应命中缓存/在飞请求，不再新增 GET：' + gets.join(','));
+});
+
+test('TG 回复链路：占位消息不阻塞首字，最终回答流式预览且收尾并行删占位', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/telegram/handler.js', import.meta.url), 'utf8');
+  assert.equal(src.includes('const [, pendingMsgId] = await Promise.all([sendActionPromise, pendingMsgPromise])'), false,
+    '占位消息不应再被 await 在 LLM 请求之前');
+  assert.ok(src.includes('const pendingMsgReady = pendingMsgPromise.then'), '缺少占位消息延迟取 id');
+  assert.ok(src.includes('let liveText = \'\';'), '缺少流式预览缓冲');
+  assert.ok(src.includes('renderLive(false)'), 'onDelta 未驱动流式预览');
+  assert.ok(src.includes('renderLive(true)'), 'onReset 未重置流式预览');
+  assert.ok(src.includes('const delPending = finalPendingId'), '收尾删除占位应与发送答复并行');
+  assert.ok(src.includes('if (delPending) await delPending;'), '收尾应等待并行删除完成');
+});
+
+test('微信轮询收到消息后先分发处理，上下文 token 落盘与释放锁不挡在消息处理前', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/wechat/handler.js', import.meta.url), 'utf8');
+  assert.equal(src.includes('await saveWxContextToken(env, p.fromUserId, p.contextToken);'), false,
+    '轮询阶段不应串行等待 context_token 落盘');
+  assert.ok(src.includes('tokenWrites.push(saveWxContextToken('), '缺少后台 token 落盘');
+  assert.ok(src.includes('const unlockTask = startUnlockAndRelay(true);'), '释放锁与消息分发应并行发起');
+  assert.ok(src.indexOf('const unlockTask = startUnlockAndRelay(true);') < src.indexOf('await dispatchOrProcessMessages('),
+    '应先发起释放锁/接力，再分发消息');
+});
+
+test('read_doc 标题未命中：索引核对与全库正文检索并行发起（检索不等 LIST）', async () => {
+  const { toolReadDoc } = await import('../src/kb/doc-tools.js');
+  const gateObj = gate();
+  const body = '---\ntitle: "说明"\nsaved_at: 2026-01-01T00:00:00.000Z\n---\n\nneedle 原始正文';
+  const data = new Map([
+    ['kb/docs/说明.md', body],
+    ['kb/docs/registry.json', JSON.stringify([{ file: '说明.md', title: '说明', updated_at: 'v1', chars: body.length, size: body.length }])],
+  ]);
+  const stats = { get: 0, list: 0 };
+  const r2 = {
+    async get(key) {
+      stats.get += 1;
+      if (!data.has(key)) return null;
+      const text = String(data.get(key));
+      return { key, size: text.length, etag: 'e', text: async () => text };
+    },
+    async put(key, value) { data.set(key, String(value)); return { etag: 'e' }; },
+    async delete(key) { data.delete(key); },
+    async list() {
+      stats.list += 1;
+      await gateObj.promise;
+      const objects = [...data.keys()].filter(k => k !== 'kb/docs/registry.json').map(k => ({ key: k, size: String(data.get(k)).length }));
+      return { objects, truncated: false };
+    },
+  };
+  const pending = toolReadDoc({ R2: r2 }, { query: 'needle' });
+  try {
+    await flushMicrotasks();
+    assert.equal(stats.list, 1, '核对应已发起 LIST（被 gate 挂住）');
+    assert.ok(stats.get >= 2, '检索正文 GET 不应等 LIST 完成，实际 get=' + stats.get);
+  } finally {
+    gateObj.resolve();
+  }
+  const out = await pending;
+  assert.match(out, /【命中 1/);
+  assert.ok(out.includes('说明'));
+  assert.equal(stats.list, 1);
+});
+
+test('全文检索候选窗口：大文档稀有词命中窗口与锚点不变', async () => {
+  const { toolReadDoc } = await import('../src/kb/doc-tools.js');
+  const content = '甲'.repeat(1000) + '星轨' + '乙'.repeat(498) + '引擎' + '丙'.repeat(5000);
+  const body = '---\ntitle: "大文档"\nsaved_at: 2026-01-01T00:00:00.000Z\n---\n\n' + content;
+  const r2 = memR2({
+    'kb/docs/大文档.md': body,
+    'kb/docs/registry.json': JSON.stringify([{ file: '大文档.md', title: '大文档', updated_at: 'v1', chars: body.length, size: body.length }]),
+  });
+  const out = await toolReadDoc({ R2: r2 }, { query: '星轨 引擎' });
+  assert.match(out, /【命中 1：知识库文档《大文档》/);
+  // frontmatter 57 字符 + 1000 = 1057；两个词同在 [800,2000) 窗口（最优窗口），
+  // 锚点为第一个长词「星轨」出现处 1057，片段起点 = 1057 - 450 = 607
+  assert.ok(out.includes('（offset=607'), '锚点/窗口偏移应与旧版一致，实际：' + out.slice(0, 160));
+  assert.ok(out.includes('星轨') && out.includes('引擎'));
+});
+
+test('loadAllKbDocsForSync 以 10 路并发读取冷文档正文', async () => {
+  const { loadAllKbDocsForSync } = await import('../src/wechat/handler.js');
+  const entries = [];
+  const data = new Map();
+  for (let i = 0; i < 12; i++) {
+    const title = '同步' + i;
+    data.set('kb/docs/' + title + '.md', '---\ntitle: "' + title + '"\n---\n\n正文' + i);
+    entries.push({ file: title + '.md', title, updated_at: 'v1' });
+  }
+  data.set('kb/docs/registry.json', JSON.stringify(entries));
+  let active = 0;
+  let maxActive = 0;
+  const r2 = {
+    async get(key) {
+      if (!data.has(key)) return null;
+      const text = String(data.get(key));
+      if (key.indexOf('kb/docs/同步') === 0) {
+        active += 1;
+        if (active > maxActive) maxActive = active;
+        await new Promise(r => setTimeout(r, 5));
+        active -= 1;
+      }
+      return { key, size: text.length, etag: 'e', text: async () => text };
+    },
+    async put() { return { etag: 'e' }; },
+    async list() { return { objects: [], truncated: false }; },
+  };
+  const docs = await loadAllKbDocsForSync({ R2: r2 });
+  assert.equal(docs.length, 12);
+  assert.ok(maxActive >= 8, '冷文档正文应接近 10 路并发，实际最大并发 ' + maxActive);
 });

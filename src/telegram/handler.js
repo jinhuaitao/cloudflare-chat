@@ -19,6 +19,7 @@ import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
 import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
+import { prefetchAgentContext } from '../agent/prefetch.js';
 import { readErrorBody } from '../agent/stability.js';
 import { toolListDocs, toolSaveDoc, toolReadDoc, toolDeleteDoc } from '../kb/doc-tools.js';
 import { autoOrganizeAndSaveKbDoc, deriveFileDocTitle } from '../kb/organize.js';
@@ -897,6 +898,10 @@ export async function handleTgWebhook(request, env, ctx) {
             return;
           }
 
+          // 冷启动预热：记忆 / 注册表 / 人格 / 进化配置与下面三项互不依赖，提前发起（不 await），
+          // 首轮 tgAgentChat 的加载直接命中在飞请求或内存缓存，冷缓存时少等一个 R2 往返波次
+          prefetchAgentContext(env, chatId);
+
           let targetModelId = mapGetBounded(tgUserModels, chatId, env && env.R2 ? tgUserModelsExp : null);
           // 三个互不依赖的状态读取并行（模型选择 / Agent 开关 / 会话历史），
           // 冷缓存时省掉两个串行 R2 往返，直接反映到首字延迟上
@@ -922,7 +927,10 @@ export async function handleTgWebhook(request, env, ctx) {
             ? baseHistory
             : tgTrimHistory(baseHistory.concat([{ role: "user", content: multimodalContent || userText }]), env);
 
-          const sendActionPromise = tgApi('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
+          // 占位消息与 typing 状态只是给用户看的反馈，不等待它们完成：
+          // 旧版在发 LLM 请求前 await 一次 sendMessage（Telegram API 往返 100~300ms），
+          // 白白推迟首字。pendingMsgReady 在真正需要 message_id 时（进度编辑/流式预览/收尾）再取。
+          tgApi('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
           const pendingMsgPromise = tgApi('sendMessage', {
             chat_id: chatId,
             text: "⏳ _正在思考并生成内容，请稍候..._",
@@ -935,10 +943,37 @@ export async function handleTgWebhook(request, env, ctx) {
             }
             return null;
           }).catch(() => null);
+          let pendingMsgId = null;
+          const pendingMsgReady = pendingMsgPromise.then(id => {
+            pendingMsgId = id || null;
+            return pendingMsgId;
+          });
 
-          const [, pendingMsgId] = await Promise.all([sendActionPromise, pendingMsgPromise]);
+          // 最终回答流式预览：把生成中的正文按 1.5 秒节流编辑到占位消息上，
+          // 用户不必等整段生成完才看到第一个字（旧版 TG 要等全文结束才发答复）。
+          // 预览只发纯文本（不带 parse_mode），避免半截 Markdown 触发 Telegram 解析报错；
+          // 收尾仍走原来的「删除占位 + Markdown 分片发送」，格式与长文切分逻辑不变。
+          let liveText = '';
+          let liveEditAt = 0;
+          let liveEditing = false;
+          const renderLive = (force) => {
+            if (!pendingMsgId || liveEditing) return;
+            const now = Date.now();
+            if (!force && now - liveEditAt < 1500) return;
+            liveEditing = true;
+            liveEditAt = now;
+            const body = String(liveText || '').trim();
+            const shown = body
+              ? (body.length > 3900 ? body.slice(body.length - 3900) : body)
+              : '⏳ 正在思考并生成内容，请稍候...';
+            tgApi('editMessageText', { chat_id: chatId, message_id: pendingMsgId, text: shown })
+              .catch(() => {})
+              .then(() => { liveEditing = false; });
+          };
+
           pendingCleanup = async (err) => {
-            if (pendingMsgId) tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
+            const pid = pendingMsgId || await pendingMsgReady;
+            if (pid) tgApi('deleteMessage', { chat_id: chatId, message_id: pid }).catch(() => {});
             tgApi('sendMessage', { chat_id: chatId, text: '⚠️ 处理消息时出错：' + (err && err.message ? err.message : String(err)), ...replyExtra }).catch(() => {});
           };
 
@@ -948,17 +983,30 @@ export async function handleTgWebhook(request, env, ctx) {
           let webhookBudgetMs = parseInt(env.TG_WEBHOOK_BUDGET_MS || '55000', 10);
           if (!(webhookBudgetMs >= 10000)) webhookBudgetMs = 55000;
           if (webhookBudgetMs > 240000) webhookBudgetMs = 240000;
-          const agentOpts = { maxRuntimeMs: webhookBudgetMs, resumeKey: tgAgentResumeKey(chatId), origUserText: historyUserText, ctx: ctx || null, channel: 'tg' };
+          const agentOpts = {
+            maxRuntimeMs: webhookBudgetMs, resumeKey: tgAgentResumeKey(chatId), origUserText: historyUserText, ctx: ctx || null, channel: 'tg',
+            onDelta: async (text, kind) => {
+              if (kind !== 'content' || !text) return;
+              liveText += text;
+              renderLive(false);
+            },
+            onReset: async () => {
+              liveText = '';
+              liveEditAt = 0;
+              renderLive(true);
+            }
+          };
 
           if (useAgent) {
             let lastProgressEdit = 0;
             const onProgress = async (text, force) => {
-              if (!pendingMsgId) return;
+              const pid = pendingMsgId || await pendingMsgReady;
+              if (!pid) return;
               const now = Date.now();
               if (!force && now - lastProgressEdit < 1500) return;
               lastProgressEdit = now;
               try {
-                await tgApi('editMessageText', { chat_id: chatId, message_id: pendingMsgId, text: String(text).slice(0, 4000) });
+                await tgApi('editMessageText', { chat_id: chatId, message_id: pid, text: String(text).slice(0, 4000) });
               } catch (e) {}
             };
             const runAgentTurn = (allowTools) => {
@@ -1008,8 +1056,9 @@ export async function handleTgWebhook(request, env, ctx) {
             // 普通非 Agent 模式
             const aiConfig = buildAIRequest(env, targetModelId, history, false);
             if (aiConfig.error) {
-              if (pendingMsgId) {
-                tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
+              const pid = pendingMsgId || await pendingMsgReady;
+              if (pid) {
+                tgApi('deleteMessage', { chat_id: chatId, message_id: pid }).catch(() => {});
               }
               await tgApi('sendMessage', { chat_id: chatId, text: '⚠️ ' + aiConfig.error, ...replyExtra });
               return;
@@ -1065,12 +1114,16 @@ export async function handleTgWebhook(request, env, ctx) {
             }
           }
 
-          if (pendingMsgId) {
-            await tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
-          }
+          // 删除占位与发送最终答复并行：旧版先 await 删除（一次 Telegram API 往返）
+          // 再发答复，用户看到最终答案的时点被白白推迟一个 RTT。
+          const finalPendingId = pendingMsgId || await pendingMsgReady;
+          const delPending = finalPendingId
+            ? tgApi('deleteMessage', { chat_id: chatId, message_id: finalPendingId }).catch(() => {})
+            : null;
 
           if (agentErr) {
             await tgApi('sendMessage', { chat_id: chatId, text: agentErr, ...replyExtra });
+            if (delPending) await delPending;
             return;
           }
 
@@ -1097,6 +1150,7 @@ export async function handleTgWebhook(request, env, ctx) {
               }
             }
           }
+          if (delPending) await delPending;
         }
       } catch (err) {
         console.log("后台处理异常:", err);

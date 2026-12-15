@@ -29,6 +29,14 @@ export default `  <style>
       --warn-bg: #fff8e6;
       --warn-border: #efd08a;
       --warn-text: #7a5300;
+      /* 回复排版（Markdown）专用色：浅色主题 */
+      --md-strong: #141a2e;
+      --md-quote-bg: rgba(79, 94, 232, .05);
+      --md-code-bg: rgba(79, 94, 232, .075);
+      --md-code-border: rgba(79, 94, 232, .16);
+      --md-th-bg: #f4f6fc;
+      --md-row-hover: rgba(79, 94, 232, .05);
+      --md-img-shadow: 0 6px 20px rgba(20, 26, 46, .08);
 
       /* —— 兼容旧变量名（内联 style 与脚本里仍在引用） —— */
       --bg-base: var(--bg);
@@ -72,6 +80,14 @@ export default `  <style>
       --warn-bg: #2b2312;
       --warn-border: #6b5423;
       --warn-text: #f0d089;
+      /* 回复排版（Markdown）专用色：深色主题 */
+      --md-strong: #ffffff;
+      --md-quote-bg: rgba(156, 166, 255, .07);
+      --md-code-bg: rgba(156, 166, 255, .11);
+      --md-code-border: rgba(156, 166, 255, .16);
+      --md-th-bg: #202434;
+      --md-row-hover: rgba(156, 166, 255, .07);
+      --md-img-shadow: 0 6px 20px rgba(0, 0, 0, .35);
     }
 
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -381,91 +397,207 @@ export default `  <style>
     .message-row.ai .message-bubble { padding-top: 3px; }
     .message-row.error-msg .message-bubble { color: var(--danger); }
 
-    /* ---------------- Markdown 正文 ---------------- */
-    .markdown-body { overflow-wrap: anywhere; }
+    /* ---------------- Markdown 正文（AI 回复排版） ---------------- */
+    .markdown-body {
+      overflow-wrap: anywhere;
+      font-size: 15px;
+      line-height: 1.78;
+      letter-spacing: .01em;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
     .markdown-body > :first-child { margin-top: 0; }
     .markdown-body > :last-child { margin-bottom: 0; }
-    .markdown-body p { margin: 0 0 12px; }
-    .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 {
-      margin: 20px 0 10px; line-height: 1.35; font-weight: 650;
+
+    /* 段落：放宽段间距，中文长段阅读更舒展 */
+    .markdown-body p { margin: 0 0 14px; }
+
+    /* 标题：统一字重与行高；h1/h2 底部分隔线，h3 左侧品牌色渐变竖条 */
+    .markdown-body h1, .markdown-body h2, .markdown-body h3,
+    .markdown-body h4, .markdown-body h5, .markdown-body h6 {
+      margin: 24px 0 12px;
+      line-height: 1.38;
+      font-weight: 650;
+      color: var(--md-strong);
+      letter-spacing: -.01em;
     }
-    .markdown-body h1 { font-size: 20px; }
-    .markdown-body h2 { font-size: 18px; }
-    .markdown-body h3 { font-size: 16.5px; }
-    .markdown-body h4 { font-size: 15.5px; }
-    .markdown-body ul, .markdown-body ol { margin: 0 0 12px; padding-left: 22px; }
-    .markdown-body li { margin: 4px 0; }
+    .markdown-body h1 { font-size: 21px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    .markdown-body h2 { font-size: 18.5px; padding-bottom: 7px; border-bottom: 1px solid var(--border); }
+    .markdown-body h3 { font-size: 16.5px; position: relative; padding-left: 12px; }
+    .markdown-body h3::before {
+      content: '';
+      position: absolute; left: 0; top: .2em; bottom: .2em;
+      width: 3px; border-radius: 3px;
+      background: var(--accent-gradient);
+    }
+    .markdown-body h4 { font-size: 15.5px; color: var(--text); }
+    .markdown-body h5, .markdown-body h6 { font-size: 14.5px; color: var(--text-2); }
+
+    /* 列表：品牌色项目符号 + 更紧凑的嵌套缩进 */
+    .markdown-body ul, .markdown-body ol { margin: 0 0 14px; padding-left: 24px; }
+    .markdown-body li { margin: 5px 0; }
+    .markdown-body li::marker { color: var(--accent); font-weight: 600; }
+    .markdown-body li > p { margin: 4px 0; }
+    .markdown-body li > ul, .markdown-body li > ol { margin: 4px 0; }
+    .markdown-body ul ul, .markdown-body ol ol,
+    .markdown-body ul ol, .markdown-body ol ul { margin-bottom: 2px; }
+    .markdown-body input[type="checkbox"] {
+      accent-color: var(--accent);
+      margin: 0 6px 0 0;
+      vertical-align: -1px;
+    }
+
+    /* 强调 / 高亮 / 删除线 */
+    .markdown-body strong, .markdown-body b { font-weight: 650; color: var(--md-strong); }
+    .markdown-body mark {
+      color: inherit;
+      padding: 0 2px;
+      border-radius: 3px;
+      background: linear-gradient(180deg, transparent 55%, var(--accent-soft) 55%);
+    }
+    .markdown-body del { color: var(--muted); }
+
+    /* 链接：悬停出下划线，不破坏行高 */
     .markdown-body a {
-      color: var(--accent); text-decoration: none;
+      color: var(--accent);
+      text-decoration: none;
       border-bottom: 1px solid transparent;
+      border-radius: 3px;
       word-break: break-all;
+      transition: border-color .15s ease, background .15s ease;
     }
-    .markdown-body a:hover { border-bottom-color: currentColor; }
-    .markdown-body hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
+    .markdown-body a:hover { border-bottom-color: currentColor; background: var(--md-code-bg); }
+
+    /* 分隔线：两端渐隐 */
+    .markdown-body hr {
+      border: 0; height: 1px; margin: 22px 0;
+      background: linear-gradient(90deg, transparent, var(--border-strong), transparent);
+    }
+
+    /* 引用：柔和底色 + 品牌色左边条 + 圆角 */
     .markdown-body blockquote {
-      margin: 0 0 12px;
-      padding: 4px 0 4px 14px;
-      border-left: 3px solid var(--border-strong);
+      margin: 0 0 14px;
+      padding: 10px 14px 10px 16px;
+      border-left: 3px solid var(--accent);
+      border-radius: 0 10px 10px 0;
+      background: var(--md-quote-bg);
       color: var(--text-2);
     }
     .markdown-body blockquote p { margin: 4px 0; }
+    .markdown-body blockquote > :first-child { margin-top: 0; }
+    .markdown-body blockquote > :last-child { margin-bottom: 0; }
+
+    /* 行内代码：淡品牌底 + 细边框，与正文区分但不抢眼 */
     .markdown-body code {
-      background: var(--hover);
-      padding: 1.5px 5px; border-radius: 5px;
-      font-size: .9em;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--md-code-bg);
+      border: 1px solid var(--md-code-border);
+      padding: 1.5px 6px;
+      border-radius: 6px;
+      font-size: .88em;
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      color: var(--text);
     }
-    .markdown-body del { color: var(--muted); }
+
+    /* 表格：圆角卡片 + 淡色表头 + 斑马纹 + 行悬停 */
     .markdown-body table {
-      display: block; overflow-x: auto; white-space: nowrap;
-      border-collapse: collapse; margin: 0 0 12px; width: 100%; font-size: 14px;
+      display: block;
+      overflow-x: auto;
+      white-space: nowrap;
+      border-collapse: separate;
+      border-spacing: 0;
+      margin: 4px 0 16px;
+      width: 100%;
+      font-size: 13.5px;
+      line-height: 1.6;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--panel);
     }
     .markdown-body th, .markdown-body td {
-      border: 1px solid var(--border); padding: 9px 14px; text-align: left;
+      padding: 9px 14px;
+      text-align: left;
+      border: 0;
+      border-bottom: 1px solid var(--border);
     }
-    .markdown-body th { background: var(--bg-soft); font-weight: 600; }
+    .markdown-body th {
+      background: var(--md-th-bg);
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .markdown-body tr:last-child td { border-bottom: 0; }
     .markdown-body tr:nth-child(even) td { background: var(--bg-soft); }
-    .markdown-body img { max-width: 100%; height: auto; border-radius: 8px; margin-top: 8px; }
+    .markdown-body tbody tr:hover td { background: var(--md-row-hover); }
+
+    /* 图片：居中圆角 + 轻描边阴影 */
+    .markdown-body img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      border-radius: 12px;
+      margin: 10px auto;
+      border: 1px solid var(--border);
+      box-shadow: var(--md-img-shadow);
+    }
 
     /* ---------------- 代码块 ---------------- */
     .code-wrapper {
-      margin: 0 0 14px;
-      border-radius: 12px;
+      margin: 4px 0 16px;
+      border-radius: 14px;
       overflow: hidden;
-      border: 1px solid var(--border);
+      border: 1px solid rgba(255, 255, 255, .06);
       background: var(--code-bg);
+      box-shadow: 0 8px 24px rgba(15, 20, 35, .16);
     }
     .code-header {
       display: flex; align-items: center; justify-content: space-between;
-      padding: 6px 10px 6px 13px;
-      font-size: 11.5px; letter-spacing: .4px; text-transform: uppercase;
+      padding: 7px 10px 7px 14px;
+      font-size: 11.5px; letter-spacing: .5px; text-transform: uppercase;
       color: #8f97a8;
       background: rgba(255, 255, 255, .045);
+      border-bottom: 1px solid rgba(255, 255, 255, .06);
     }
     .code-header > span:first-child {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: inline-flex; align-items: center; gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    }
+    /* 语言标签前的小圆点：让代码块头部更像现代编辑器 */
+    .code-header > span:first-child::before {
+      content: '';
+      width: 7px; height: 7px; border-radius: 50%;
+      background: #7c88ff;
+      box-shadow: 0 0 0 3px rgba(124, 136, 255, .16);
+      flex-shrink: 0;
     }
     .copy-btn {
       display: inline-flex; align-items: center; gap: 5px;
-      border: 1px solid transparent; border-radius: 7px;
+      border: 1px solid transparent; border-radius: 8px;
       background: transparent; color: #a7aebd;
       font-size: 11.5px; letter-spacing: 0;
-      padding: 4px 8px; cursor: pointer;
+      padding: 4px 9px; cursor: pointer;
       transition: background .12s ease, color .12s ease;
     }
-    .copy-btn:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+    .copy-btn:hover { background: rgba(255, 255, 255, .14); color: #fff; }
     .copy-btn svg { display: block; flex-shrink: 0; }
     .code-wrapper pre {
-      margin: 0; padding: 13px 15px;
+      margin: 0; padding: 14px 16px;
       overflow-x: auto; background: transparent;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, .18) transparent;
     }
     .code-wrapper pre code {
-      background: transparent; padding: 0;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      border-radius: 0;
       color: var(--code-text);
-      font-size: 13px; line-height: 1.62;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px; line-height: 1.68;
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
       white-space: pre;
+      tab-size: 2;
     }
+    .code-wrapper pre code::selection,
+    .code-wrapper pre code *::selection { background: rgba(124, 136, 255, .35); }
 
     /* ---------------- 推理过程（折叠胶囊）/ 工具轨迹胶囊 / 消息操作 ---------------- */
     /* 与工具轨迹胶囊同一套视觉语言：一行摘要，点开才展开思考原文。
@@ -1032,6 +1164,14 @@ export default `  <style>
       .message-row { gap: 10px; padding: 18px 0; }
       .message-row::before { flex-basis: 28px; width: 28px; height: 28px; border-radius: 9px; }
       .message-row.user .message-bubble { max-width: 90%; padding: 10px 14px; }
+      .markdown-body { font-size: 14.5px; line-height: 1.75; }
+      .markdown-body h1 { font-size: 19px; }
+      .markdown-body h2 { font-size: 17px; }
+      .markdown-body h3 { font-size: 15.5px; }
+      .markdown-body table { font-size: 13px; }
+      .markdown-body th, .markdown-body td { padding: 8px 11px; }
+      .code-wrapper pre { padding: 12px 13px; }
+      .code-wrapper pre code { font-size: 12.5px; }
       .scroll-bottom-btn { bottom: 10px; }
       .msg-actions { opacity: 1; }
       .delete-btn { opacity: 1; }
