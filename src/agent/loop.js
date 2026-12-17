@@ -43,6 +43,7 @@ import { readUpstreamMessage } from './upstream.js';
 import { requestUpstream } from '../upstream-client.js';
 import { getAgentTools, execAgentTool, isToolFailureResult, failureRecoveryHint } from './tools.js';
 import { memoryLoad, memoryRecordTurn } from '../memory/index.js';
+import { memSnapshotRef } from '../memory/store.js';
 import { buildAgentSystemPrompt } from './prompt.js';
 import { kbGetRegistry } from '../kb/registry.js';
 import { mapLimit } from '../utils.js';
@@ -184,6 +185,20 @@ function withTimeout(promise, ms, fallback) {
     .finally(() => { if (timer) clearTimeout(timer); });
 }
 
+// v7.47.0：把 Agent 第二批 R2 读取提前发起（记忆快照 / 知识库注册表 / 人格 / 进化配置）。
+// Telegram 端在发「正在思考」占位消息时调用，与两条 Telegram 网络往返重叠；
+// 微信端在并发读取模式/历史时一起调用。store 层单飞 + 模块缓存保证后续 tgAgentChat
+// 共享同一次读取（不会产生重复 GET）；只预热不写 R2，也不累加 L2 命中计数。
+function prefetchAgentContext(env, chatId) {
+  if (!env || !env.R2) return Promise.resolve();
+  return Promise.all([
+    memSnapshotRef(env, chatId).catch(() => null),
+    kbGetRegistry(env).catch(() => null),
+    agentGetPersona(env, chatId).catch(() => 'auto'),
+    loadEvolveConfig(env).catch(() => null),
+  ]);
+}
+
 async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTools, onProgress, opts) {
   // v7.9.0：外部历史先清洗再进上下文。
   // Web 端的 messages 完全由浏览器提供，旧版原样拼进去 —— 客户端可以塞一条 role=system
@@ -219,10 +234,14 @@ async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTool
   // 内部并行读取，外层仍然只占一个等待位——多读两层不等于多等两轮。
   // v7.13.0：人格也走同一个等待位，命中 L1 缓存时零成本，冷缓存时与另外两读重叠。
   const r2BudgetMs = Math.max(500, Math.min(3000, (opts && opts.r2BudgetMs) || 1500));
+  // v7.47.0：Web 端只读且未开启工作记忆（默认）时，L1 永远不会被写入，注入的 L2/L3 也
+  // 被 readOnly 跳过——旧版仍每轮读一次 mem3，新会话还要并行探测 5 个旧键（6 次 GET / 2 RTT），
+  // 结果必然为空。直接跳过这次加载，公开网页首轮少 1~2 个 R2 往返。
+  const skipMemoryLoad = !!(opts && opts.workingMemory === false && opts.kbReadOnly);
   // v7.22.0 自我进化：overlay 与记忆/注册表/人格并行加载，180 秒缓存，
   // 抖动时回落为「无 overlay」（行为与旧版一致），绝不拖住首字。
   const [memoryBundle, kbDocs, savedPersona, evolveConfig] = await Promise.all([
-    withTimeout(memoryLoad(env, chatId, query, { readOnly: kbReadOnly }), r2BudgetMs, null),
+    skipMemoryLoad ? Promise.resolve(null) : withTimeout(memoryLoad(env, chatId, query, { readOnly: kbReadOnly }), r2BudgetMs, null),
     withTimeout(kbGetRegistry(env), r2BudgetMs, null),
     // 显式人格沿用 truthy 语义：既然不会用存档，就不发起可能阻塞的 R2 读取。
     (opts && opts.persona) ? Promise.resolve(opts.persona)
@@ -906,6 +925,7 @@ export {
   isToolResultFailure,
   extractMsgPlainText,
   tgAgentDeadline,
+  prefetchAgentContext,
   tgAgentChat,
   tgAgentResume,
   tgAgentRunLoop,

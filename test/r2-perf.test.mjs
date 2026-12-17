@@ -15,15 +15,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { storeGet, storeGetMeta, storePutCas, storePutChecked, storeList, r2Snapshot, r2ResetStats } from '../src/store/r2.js';
-import { kbGetRegistryEx, kbSaveRegistry, kbMutateRegistry } from '../src/kb/registry.js';
+import { kbGetRegistry, kbGetRegistryEx, kbSaveRegistry, kbMutateRegistry } from '../src/kb/registry.js';
 import { toolSaveDoc } from '../src/kb/doc-tools.js';
 import { memoryLoad } from '../src/memory/index.js';
+import { memKey } from '../src/memory/layers.js';
+import { memSnapshot } from '../src/memory/store.js';
+import { wmGet } from '../src/memory/working.js';
+import { ltGet } from '../src/memory/longterm.js';
+import { arGet } from '../src/memory/archive.js';
+import { tgAgentChat, prefetchAgentContext } from '../src/agent/loop.js';
+import { agentSetMode, agentSetPersona, agentGetPersona } from '../src/agent/mode.js';
+import { loadEvolveConfig, __resetEvolveConfigCache } from '../src/evolve/store.js';
+import { markUpdateSeen } from '../src/telegram/handler.js';
+import { resetChannelConfigCache } from '../src/channel.js';
 
 // 带 etag / onlyIf / 操作计数的内存桶，并给每次访问加 1ms 模拟 RTT
 function makeR2(initial = {}) {
   const data = new Map();
   const etags = new Map();
-  const stats = { get: 0, put: 0, list: 0, del: 0, casFail: 0 };
+  const stats = { get: 0, put: 0, list: 0, del: 0, casFail: 0, getKeys: [] };
   let seq = 0;
   const bytes = (s) => new TextEncoder().encode(String(s)).byteLength;
   const bump = (key) => { seq += 1; etags.set(key, 'e' + seq); return etags.get(key); };
@@ -34,6 +44,7 @@ function makeR2(initial = {}) {
     etags,
     async get(key, opts) {
       stats.get += 1;
+      stats.getKeys.push(key);
       await new Promise(r => setTimeout(r, 1));
       if (!data.has(key)) return null;
       const etag = etags.get(key);
@@ -281,6 +292,127 @@ test('写入失败会重试并如实返回 false', async () => {
   const ok = await storePutChecked({ R2: r2 }, 'retry/put', 'v');
   assert.equal(ok, true, '一次瞬时失败后应重试成功');
   assert.equal(r2.data.get('retry/put'), 'v');
+});
+
+test('Web 只读且未开启工作记忆时跳过记忆 R2 读取（不再空打 1~6 次 GET）', async () => {
+  const r2 = makeR2({
+    'kb/docs/registry.json': JSON.stringify([{ file: 'a.md', title: 'A', updated_at: 'v1' }]),
+    'kb/evolve/proposals.json': JSON.stringify({ v: 1, items: [], audit: [] }),
+  });
+  const env = {
+    R2: r2,
+    API_URL_1: 'https://mock.local/v1/chat/completions',
+    API_KEY_1: 'k1',
+    MODEL_1: 'mock-model:Mock',
+  };
+  resetChannelConfigCache();
+  __resetEvolveConfigCache();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    'data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' } }] }) + '\n\ndata: [DONE]\n\n',
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  );
+  try {
+    const r = await tgAgentChat(env, async () => ({ ok: true }), 'web_perf_skip_mem', null,
+      [{ role: 'user', content: '你好' }], true, null,
+      { maxRuntimeMs: 30000, kbReadOnly: true, workingMemory: false, persona: 'auto' });
+    assert.equal(r.error, undefined, r.error);
+    assert.equal(r.text, 'ok');
+    assert.equal(r2.stats.getKeys.some(k => k.startsWith('kb/mem3/')), false,
+      '不应读取任何记忆键：' + r2.stats.getKeys.join(','));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('prefetchAgentContext 预热第二批缓存，后续加载零新增 R2 GET/LIST', async () => {
+  const now = Date.now();
+  const chatId = 'pf-warm-1';
+  const r2 = makeR2({
+    [memKey(chatId)]: JSON.stringify({
+      v: 2, chatId,
+      work: { updatedAt: now, items: [{ t: '话题', g: '结论', ts: now }], pins: [] },
+      long: [{ fact: '用户喜欢喝茶', ts: now, file: 'f.md', kind: 'fact', weight: 3, hits: 0, lastUsed: 0 }],
+      archive: { items: [] },
+    }),
+    'kb/docs/registry.json': JSON.stringify([{ file: 'a.md', title: 'A', updated_at: 'v1' }]),
+    'kb/evolve/proposals.json': JSON.stringify({ v: 1, items: [], audit: [] }),
+    ['agent_persona_' + chatId]: 'coder',
+  });
+  const env = { R2: r2 };
+  __resetEvolveConfigCache();
+  await prefetchAgentContext(env, chatId);
+  const snap = { get: r2.stats.get, put: r2.stats.put, list: r2.stats.list };
+
+  const bundle = await memoryLoad(env, chatId, '茶');
+  const reg = await kbGetRegistry(env);
+  const persona = await agentGetPersona(env, chatId);
+  await loadEvolveConfig(env);
+  assert.equal(bundle.stats.l2, 1);
+  assert.equal(reg.length, 1);
+  assert.equal(persona, 'coder');
+  assert.equal(r2.stats.get, snap.get, '后续读取应全部命中预热缓存');
+  assert.equal(r2.stats.put, snap.put);
+  assert.equal(r2.stats.list, snap.list);
+});
+
+test('重复设置相同的 Agent 开关/人格不再产生 R2 PUT', async () => {
+  const r2 = makeR2();
+  const env = { R2: r2 };
+  await agentSetMode(env, 'dup-mode', true);
+  const p1 = r2.stats.put;
+  await agentSetMode(env, 'dup-mode', true);
+  assert.equal(r2.stats.put, p1, '相同开关值不应重复写');
+
+  await agentSetPersona(env, 'dup-persona', 'coder');
+  const p2 = r2.stats.put;
+  await agentSetPersona(env, 'dup-persona', 'coder');
+  assert.equal(r2.stats.put, p2, '相同人格值不应重复写');
+});
+
+test('Telegram 去重窗口在 ctx.waitUntil 下不阻塞消息处理，后台仍完成落盘', async () => {
+  const r2 = makeR2();
+  const gate = Promise.withResolvers();
+  const originalPut = r2.put;
+  let started = false;
+  r2.put = async (key, value, opts) => {
+    if (key === 'tg_updates_dedup') { started = true; await gate.promise; }
+    return originalPut(key, value, opts);
+  };
+  const tasks = [];
+  const ctx = { waitUntil(p) { tasks.push(p); } };
+  const env = { R2: r2 };
+  const dup = await markUpdateSeen(env, 987654321, ctx);
+  assert.equal(dup, false);
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(started, true, '后台写入应已发起');
+  assert.equal(r2.data.has('tg_updates_dedup'), false, '消息处理不应等待 PUT 完成');
+  gate.resolve();
+  await Promise.all(tasks);
+  assert.ok(String(r2.data.get('tg_updates_dedup')).includes('987654321'));
+  assert.equal(await markUpdateSeen(env, 987654321, ctx), true, '重复 update 应被内存去重命中');
+});
+
+test('记忆读取共享只读快照引用但不污染缓存', async () => {
+  const now = Date.now();
+  const chatId = 'ref-mem-1';
+  const r2 = makeR2({
+    [memKey(chatId)]: JSON.stringify({
+      v: 2, chatId,
+      work: { updatedAt: now, items: [{ t: '话题', g: '结论', ts: now }], pins: [] },
+      long: [{ fact: '事实一', ts: now, file: 'a.md', kind: 'fact', weight: 3, hits: 0, lastUsed: 0 }],
+      archive: { items: [{ type: 'session', text: '归档一', ts: now }] },
+    }),
+  });
+  const env = { R2: r2 };
+  const [wm, lt, ar] = await Promise.all([wmGet(env, chatId), ltGet(env, chatId), arGet(env, chatId)]);
+  wm.items[0].t = '被改';
+  lt[0].fact = '被改';
+  ar.items[0].text = '被改';
+  const snap = await memSnapshot(env, chatId);
+  assert.equal(snap.work.items[0].t, '话题');
+  assert.equal(snap.long[0].fact, '事实一');
+  assert.equal(snap.archive.items[0].text, '归档一');
 });
 
 test('三层记忆合并单对象：稳态冷读 1 GET，每轮写入 1 PUT 原子带沉淀', async () => {

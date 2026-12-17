@@ -18,7 +18,7 @@ import {
 import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
-import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
+import { tgAgentChat, tgAgentResume, prefetchAgentContext } from '../agent/loop.js';
 import { requestUpstreamJson } from '../upstream-client.js';
 import { toolListDocs, toolSaveDoc, toolReadDoc, toolDeleteDoc } from '../kb/doc-tools.js';
 import { autoOrganizeAndSaveKbDoc, deriveFileDocTitle } from '../kb/organize.js';
@@ -86,6 +86,21 @@ const TG_DEDUP_MAX = 200;
 // 本就存在的并发间隙同级），可接受。
 const TG_DEDUP_CACHE_TTL_MS = 10000;
 let tgDedupCache = null; // { ts, win }
+let tgDedupWriteChain = Promise.resolve();
+// v7.47.0：去重窗口的持久化不再挡在消息处理关键路径上——内存态同步更新，
+// 写 R2 排进串行队列并挂 ctx.waitUntil 后台完成（无 ctx 时仍按原样等待）。
+function persistDedupWindow(env, win, ctx) {
+  let json;
+  try { json = JSON.stringify(win); } catch (e) { return null; }
+  const task = tgDedupWriteChain.catch(() => {})
+    .then(() => storePutChecked(env, TG_DEDUP_KEY, json))
+    .catch(() => {});
+  tgDedupWriteChain = task;
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    try { ctx.waitUntil(task); return null; } catch (e) {}
+  }
+  return task;
+}
 async function loadDedupWindow(env) {
   const now = Date.now();
   if (tgDedupCache && now - tgDedupCache.ts < TG_DEDUP_CACHE_TTL_MS) return tgDedupCache.win;
@@ -97,7 +112,7 @@ async function loadDedupWindow(env) {
   tgDedupCache = { ts: now, win };
   return win;
 }
-async function markUpdateSeen(env, uid) {
+async function markUpdateSeen(env, uid, ctx) {
   if (uid === undefined || uid === null) return false;
   const now = Date.now();
   if (seenUpdateIds.has(uid)) return true;
@@ -109,21 +124,23 @@ async function markUpdateSeen(env, uid) {
   }
   fresh.push({ id: uid, ts: now });
   if (fresh.length > TG_DEDUP_MAX) fresh.splice(0, fresh.length - TG_DEDUP_MAX);
-  try { await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh)); } catch (e) {}
   tgDedupCache = { ts: now, win: fresh };
   seenUpdateIds.set(uid, now);
   for (const [k, t] of seenUpdateIds) { if (now - t > TG_DEDUP_WINDOW_MS) seenUpdateIds.delete(k); }
+  const task = persistDedupWindow(env, fresh, ctx);
+  if (task) await task;
   return false;
 }
-async function releaseUpdateForRetry(env, uid) {
+async function releaseUpdateForRetry(env, uid, ctx) {
   if (uid === undefined || uid === null) return;
   seenUpdateIds.delete(uid);
   try {
     const win = await loadDedupWindow(env);
     const fresh = win.filter(e => !(e && e.id === uid));
     if (fresh.length !== win.length) {
-      await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh));
       tgDedupCache = { ts: Date.now(), win: fresh };
+      const task = persistDedupWindow(env, fresh, ctx);
+      if (task) await task;
     }
   } catch (e) {}
 }
@@ -920,6 +937,15 @@ export async function handleTgWebhook(request, env, ctx) {
             return null;
           }).catch(() => null);
 
+          // v7.47.0：占位消息与 typing 的网络往返期间并行预热 Agent 第二批 R2 读取
+          // （记忆快照 / 知识库注册表 / 人格 / 进化配置），把冷读延迟藏进网络等待里。
+          if (useAgent && !resumeState) {
+            const pre = prefetchAgentContext(env, chatId).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') {
+              try { ctx.waitUntil(pre); } catch (e) {}
+            }
+          }
+
           const [, pendingMsgId] = await Promise.all([sendActionPromise, pendingMsgPromise]);
           pendingCleanup = async (err) => {
             if (pendingMsgId) tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
@@ -1079,14 +1105,14 @@ export async function handleTgWebhook(request, env, ctx) {
     }
 
     const uid = update && update.update_id;
-    if (uid !== undefined && uid !== null && await markUpdateSeen(env, uid)) {
+    if (uid !== undefined && uid !== null && await markUpdateSeen(env, uid, ctx)) {
       return new Response('OK', { status: 200 });
     }
 
     try {
       await processTelegramUpdate(env, update, tgApi);
     } catch (err) {
-      await releaseUpdateForRetry(env, uid);
+      await releaseUpdateForRetry(env, uid, ctx);
       console.log("处理 Telegram 更新异常:", err);
     }
 
