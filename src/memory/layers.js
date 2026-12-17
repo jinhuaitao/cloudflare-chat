@@ -114,23 +114,9 @@ export function clipText(s, max) {
 }
 
 // ---------- 归一化与主题键（沿用旧版语义，保证老记忆不被重复判定） ----------
-// v7.46.0：memNorm / memTokens 加有界记忆化缓存。
-// 同一批长期记忆（最多 240 条）每轮都会被多次归一化与分词：memoryLoad 的 ltTouch、
-// 提示词渲染的 rankLongterm、跨层去重、L3 检索各算一遍，纯函数结果完全可复用。
-// 返回值视为只读：memTokens 返回的数组调用方不得修改（现有调用方都是 Set/遍历/过滤）。
-const MEM_TEXT_CACHE_MAX = 2000;
-const memNormCache = new Map();
-const memTokensCache = new Map();
-
 // 转小写、去全部空白："我养了一只猫 叫汤圆" 与 "我养了一只猫叫汤圆" 归一化后相同
 export function memNorm(fact) {
-  const key = String(fact || '');
-  const hit = memNormCache.get(key);
-  if (hit !== undefined) return hit;
-  const val = key.toLowerCase().replace(/\s+/g, '');
-  if (memNormCache.size >= MEM_TEXT_CACHE_MAX) memNormCache.clear();
-  memNormCache.set(key, val);
-  return val;
+  return String(fact || '').toLowerCase().replace(/\s+/g, '');
 }
 
 // 主题键：归一化文本中第一个 是/为/:/：/=/＝ 之前的部分（至少 2 字符）。
@@ -151,11 +137,8 @@ export function memSubjectKey(fact) {
 // 只做 2-gram 不做单字：单字噪音太大（"的""了"到处都是），2-gram 对中文召回已经够用，
 // 而且和 prompt.js 里记忆相关性打分用的是同一套切法，命中口径一致。
 export function memTokens(s) {
-  const key = String(s || '');
-  const hit = memTokensCache.get(key);
-  if (hit) return hit;
   const out = [];
-  const segs = key.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/);
+  const segs = String(s || '').toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/);
   for (const seg of segs) {
     if (!seg) continue;
     out.push(seg);
@@ -163,8 +146,6 @@ export function memTokens(s) {
       for (let i = 0; i + 2 <= seg.length; i++) out.push(seg.slice(i, i + 2));
     }
   }
-  if (memTokensCache.size >= MEM_TEXT_CACHE_MAX) memTokensCache.clear();
-  memTokensCache.set(key, out);
   return out;
 }
 

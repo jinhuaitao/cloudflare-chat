@@ -4,8 +4,8 @@
 // 2) 新增私聊管理员专属微信 ClawBot 绑定命令（/wxlogin、/wxstatus、/wxunbind），无需打开网页即可在 Telegram 私聊中安全完成微信扫码绑定。
 
 import { APP_VERSION } from '../constants.js';
-import { parseCommaSeparated, safeEqual, deferOrAwait } from '../utils.js';
-import { storeGet, storePutChecked } from '../store/r2.js';
+import { mapSetBounded, mapGetBounded, parseCommaSeparated, safeEqual, deferOrAwait } from '../utils.js';
+import { storeGet, storePut, storePutChecked } from '../store/r2.js';
 import { getChannelConfig, buildAIRequest } from '../channel.js';
 import { tgTrimHistory, tgGetHistory, tgSaveHistory, tgClearHistory } from '../tg-history.js';
 import { agentForgetMemory } from '../agent/memory.js';
@@ -18,7 +18,6 @@ import {
 import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
-import { getUserModel, setUserModel } from '../user-model.js';
 import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
 import { readErrorBody } from '../agent/stability.js';
 import { toolListDocs, toolSaveDoc, toolReadDoc, toolDeleteDoc } from '../kb/doc-tools.js';
@@ -42,7 +41,9 @@ import {
   kickWxAutoDaemon,
 } from '../wechat/handler.js';
 
-// 用户模型选择缓存已收口到 ../user-model.js（负结果也缓存、TTL 180s、按桶隔离）
+// 全局内存缓存（L1 缓存，带 60s TTL）
+const tgUserModels = new Map();
+const tgUserModelsExp = new Map();
 // update_id 去重缓存（L1 内存）：
 const seenUpdateIds = new Map();
 let warnedNoWebhookSecret = false;
@@ -96,19 +97,7 @@ async function loadDedupWindow(env) {
   tgDedupCache = { ts: now, win };
   return win;
 }
-// v7.47.0：去重窗口的 R2 落盘移出消息关键路径。
-// 旧版每条 update 在开始处理前 await 一次 storePutChecked（一个 R2 写往返）；
-// 现在内存去重状态同步更新（本实例重复投递照样拦截），落盘按调用顺序串行排队，
-// 有 ctx 时挂 waitUntil 后台写、没有时（测试/直接调用）仍然等待，语义与旧版一致。
-// 串行链保证「新增 id 的写」与「失败回滚删 id 的写」不会乱序互相覆盖。
-let tgDedupPersistChain = Promise.resolve();
-function persistDedupWindow(env, win) {
-  const body = JSON.stringify(win);
-  const task = tgDedupPersistChain.then(() => storePutChecked(env, TG_DEDUP_KEY, body)).catch(() => {});
-  tgDedupPersistChain = task;
-  return task;
-}
-async function markUpdateSeen(env, uid, ctx) {
+async function markUpdateSeen(env, uid) {
   if (uid === undefined || uid === null) return false;
   const now = Date.now();
   if (seenUpdateIds.has(uid)) return true;
@@ -120,10 +109,10 @@ async function markUpdateSeen(env, uid, ctx) {
   }
   fresh.push({ id: uid, ts: now });
   if (fresh.length > TG_DEDUP_MAX) fresh.splice(0, fresh.length - TG_DEDUP_MAX);
+  try { await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh)); } catch (e) {}
   tgDedupCache = { ts: now, win: fresh };
   seenUpdateIds.set(uid, now);
   for (const [k, t] of seenUpdateIds) { if (now - t > TG_DEDUP_WINDOW_MS) seenUpdateIds.delete(k); }
-  await deferOrAwait(ctx, persistDedupWindow(env, fresh));
   return false;
 }
 async function releaseUpdateForRetry(env, uid) {
@@ -133,9 +122,8 @@ async function releaseUpdateForRetry(env, uid) {
     const win = await loadDedupWindow(env);
     const fresh = win.filter(e => !(e && e.id === uid));
     if (fresh.length !== win.length) {
+      await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh));
       tgDedupCache = { ts: Date.now(), win: fresh };
-      // 先等前序落盘链，再写移除后的窗口，避免旧快照把刚删掉的 id 又写回来
-      await persistDedupWindow(env, fresh);
     }
   } catch (e) {}
 }
@@ -334,7 +322,8 @@ export async function handleTgWebhook(request, env, ctx) {
             const index = parseInt(data.substring(2), 10);
             if (modelObjList[index]) {
               const selected = modelObjList[index];
-              await setUserModel(env, chatId, selected.key);
+              mapSetBounded(tgUserModels, chatId, selected.key, undefined, tgUserModelsExp);
+              await storePut(env, `tg_user_${chatId}`, selected.key);
 
               const safeModelName = String(selected.name || selected.id).replace(/`/g, "'");
               await tgApi('sendMessage', {
@@ -680,7 +669,8 @@ export async function handleTgWebhook(request, env, ctx) {
                   outText = '用法：/evolve kb <主题>\n例如：/evolve kb 失传秘籍\n（从最近 12 轮对话整理成文档入库）';
                 } else {
                   const hist = await tgGetHistory(env, chatId);
-                  const kbModelId = await getUserModel(env, chatId);
+                  let kbModelId = mapGetBounded(tgUserModels, chatId, env && env.R2 ? tgUserModelsExp : null);
+                  if (!kbModelId) kbModelId = (await storeGet(env, `tg_user_${chatId}`)) || '';
                   await tgApi('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
                   const kbRes = await evolveKbDoc(env, chatId, kbModelId, topic, hist);
                   outText = kbRes.ok
@@ -696,7 +686,8 @@ export async function handleTgWebhook(request, env, ctx) {
                   outText = '用法：/evolve kb-draft <草稿 id>\n（草稿见 /evolve list，从最近 12 轮对话整理成文档入库）';
                 } else {
                   const hist = await tgGetHistory(env, chatId);
-                  const kbModelId = await getUserModel(env, chatId);
+                  let kbModelId = mapGetBounded(tgUserModels, chatId, env && env.R2 ? tgUserModelsExp : null);
+                  if (!kbModelId) kbModelId = (await storeGet(env, `tg_user_${chatId}`)) || '';
                   await tgApi('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
                   outText = await handleEvolveCommand(env, args, 'tg:' + chatId, { history: hist, modelId: kbModelId, chatId });
                 }
@@ -728,7 +719,8 @@ export async function handleTgWebhook(request, env, ctx) {
               .map(m => (m.role === 'assistant' ? 'AI' : '用户') + '：' + (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
               .join('\n\n');
             // 命令分支在 targetModelId 解析之前，这里单独取一次（缓存 → R2 → 交给下游默认第一个模型）
-            const kbModelId = await getUserModel(env, chatId);
+            let kbModelId = mapGetBounded(tgUserModels, chatId, env && env.R2 ? tgUserModelsExp : null);
+            if (!kbModelId) kbModelId = (await storeGet(env, `tg_user_${chatId}`)) || '';
             const customTitle = (cmd.rest || '').trim() || ('对话知识整理_' + new Date().toISOString().slice(0, 10));
             await tgApi('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
             let orgRes;
@@ -889,15 +881,18 @@ export async function handleTgWebhook(request, env, ctx) {
             return;
           }
 
+          let targetModelId = mapGetBounded(tgUserModels, chatId, env && env.R2 ? tgUserModelsExp : null);
           // 三个互不依赖的状态读取并行（模型选择 / Agent 开关 / 会话历史），
-          // 冷缓存时省掉两个串行 R2 往返，直接反映到首字延迟上；
-          // 模型选择走 getUserModel：负结果也缓存，默认模型用户 0 次 R2 读
+          // 冷缓存时省掉两个串行 R2 往返，直接反映到首字延迟上
           const [storedModel, useAgent, baseHistory] = await Promise.all([
-            getUserModel(env, chatId),
+            targetModelId ? Promise.resolve(null) : storeGet(env, `tg_user_${chatId}`),
             agentGetMode(env, chatId),
             tgGetHistory(env, chatId),
           ]);
-          let targetModelId = storedModel || '';
+          if (!targetModelId && storedModel) {
+            targetModelId = storedModel;
+            mapSetBounded(tgUserModels, chatId, targetModelId, undefined, tgUserModelsExp);
+          }
 
           const wantResume = useAgent && !multimodalContent && userText.trim() === '继续';
           let resumeState = null;
@@ -1095,7 +1090,7 @@ export async function handleTgWebhook(request, env, ctx) {
     }
 
     const uid = update && update.update_id;
-    if (uid !== undefined && uid !== null && await markUpdateSeen(env, uid, ctx)) {
+    if (uid !== undefined && uid !== null && await markUpdateSeen(env, uid)) {
       return new Response('OK', { status: 200 });
     }
 

@@ -39,13 +39,10 @@ export async function memoryLoad(env, chatId, query, opts) {
 
   // 命中计数只更新内存缓存，搭每轮 L1 写入免费落盘（store.js 合并单对象的红利），
   // 让"常被用到的事实"在后续淘汰中更抗跌，且重启不再清零
-  // v7.46.0：这里挑出的 L2 列表随 bundle 传给 memoryPromptBlock 复用——
-  // 旧版 memoryLoad 挑一遍（为 ltTouch），渲染提示词时又完整打一遍分。
-  let pickedL2 = [];
   if (lt.length) {
     try {
-      pickedL2 = pickLongterm(lt, query, budgets.L2);
-      await ltTouch(env, chatId, pickedL2.map(m => m.fact));
+      const picked = pickLongterm(lt, query, budgets.L2);
+      await ltTouch(env, chatId, picked.map(m => m.fact));
     } catch (e) {}
   }
 
@@ -53,7 +50,6 @@ export async function memoryLoad(env, chatId, query, opts) {
     working: wm,
     longterm: lt,
     archive: ar,
-    pickedL2: pickedL2,
     budgets: budgets,
     query: String(query || ''),
     stats: {
@@ -101,12 +97,7 @@ export function memoryPromptBlock(bundle, query) {
 
   // L2
   const lt = Array.isArray(bundle.longterm) ? bundle.longterm : [];
-  // 同一 query 下复用 memoryLoad 已挑好的 L2（打分结果只取决于 query 与条目本身）；
-  // 换了 query（如复盘/外部调用）才重新打分，口径不变。
-  const sameQuery = String(q == null ? '' : q) === String(bundle.query == null ? '' : bundle.query);
-  const pickedLt = Array.isArray(bundle.pickedL2) && sameQuery
-    ? bundle.pickedL2
-    : (lt.length ? pickLongterm(lt, q, budget.L2) : []);
+  const pickedLt = lt.length ? pickLongterm(lt, q, budget.L2) : [];
   if (pickedLt.length) {
     const lines = pickedLt.map(m => {
       const label = m.kind && m.kind !== 'fact' ? '[' + (MEM_KIND_LABEL[m.kind] || m.kind) + '·权重' + (m.weight || 3) + '] ' : '';

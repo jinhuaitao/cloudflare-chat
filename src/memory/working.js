@@ -16,7 +16,7 @@
 // 存储：v7.20.0 起三层共用 kb/mem3/<chatId>.json 单对象（store.js），
 // /clear 只清 work 段，不再 DELETE 整个对象（L2/L3 必须保留）。
 
-import { memSnapshotShared, memMutate } from './store.js';
+import { memSnapshot, memMutate } from './store.js';
 import { applyArchiveRecords } from './archive.js';
 import {
   WM_MAX_ITEMS, WM_PIN_MAX, WM_TTL_MS, memLimits,
@@ -70,8 +70,7 @@ function persistedOk(env, res) {
 }
 
 export async function wmGet(env, chatId) {
-  // normalizeWm 会重建全部条目对象，直接读只读快照即可，无需先深拷贝整份快照
-  const snap = await memSnapshotShared(env, chatId);
+  const snap = await memSnapshot(env, chatId);
   return normalizeWm(snap.work, chatId, memLimits(env).l1);
 }
 

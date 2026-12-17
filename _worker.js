@@ -18,48 +18,6 @@ import { SW_JS } from './src/pwa/service-worker.js';
 import { getPwaVersion } from './src/pwa/version.js';
 import { HTML_CONTENT } from './src/ui/index.js';
 
-// v7.46.0 首页渲染缓存：整页 HTML 约 170KB，旧版每次 GET / 都做两次 replaceAll，
-// 每次访问都重新分配约 500KB 字符串；模型列表与版本号没变时直接复用整页与 ETag。
-// 同时下发 ETag + Cache-Control: no-cache：重复访问带上 If-None-Match 命中 304，
-// Service Worker 的 network-first 导航（以及浏览器普通刷新）不必每次重下整页。
-let homePageCache = { key: '', html: '', etag: '' };
-
-function buildHomePage(env) {
-  const { models } = getChannelConfig(env);
-
-  const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-
-  let optionsHtml = '';
-  for (let i = 0; i < models.length; i++) {
-    const item = models[i];
-    let displayName = item.name;
-    if (!item.original.includes(':')) {
-      displayName = item.id.length > 24 ? item.id.substring(0, 22) + '...' : item.id;
-    }
-    // 同名模型来自不同通道时补主机名 —— 否则下拉框里会出现两个完全一样的选项
-    if (item.channelHint) displayName += ' · ' + item.channelHint;
-    optionsHtml += `<option value="${escHtml(item.key)}" ${i === 0 ? 'selected' : ''}>${escHtml(displayName)}</option>`;
-  }
-
-  if (models.length === 0) {
-    optionsHtml = '<option value="" disabled selected>未配置模型，请检查环境变量</option>';
-  }
-
-  const key = APP_VERSION + '\n' + optionsHtml;
-  if (homePageCache.key === key) return homePageCache;
-
-  const html = HTML_CONTENT.replaceAll('{{MODEL_OPTIONS}}', optionsHtml).replaceAll('{{APP_VERSION}}', APP_VERSION);
-  // FNV-1a 32 位哈希：整页只算一次（缓存未命中时），比 crypto.subtle 省掉异步与额外编码
-  let h = 0x811c9dc5;
-  for (let i = 0; i < html.length; i++) {
-    h ^= html.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  const etag = '"' + html.length.toString(36) + '-' + h.toString(36) + '"';
-  homePageCache = { key, html, etag };
-  return homePageCache;
-}
-
 // CORS_ORIGIN 跨域白名单：配置为完整域名列表（多个域名用逗号分隔）后，
 // Access-Control-Allow-Origin 只回显名单内的 Origin，
 // 名单外的跨站请求拿不到 CORS 头 —— 别的网站即使拿到了泄露的访问令牌，
@@ -203,13 +161,28 @@ async function routeRequest(request, env, ctx) {
     }
 
     if (request.method === 'GET' && url.pathname === '/') {
-      const page = buildHomePage(env);
-      const headers = { ...HTML_HEADERS, 'Cache-Control': 'no-cache', 'ETag': page.etag };
-      const inm = request.headers.get('If-None-Match') || '';
-      if (inm && (inm === page.etag || inm === 'W/' + page.etag)) {
-        return new Response(null, { status: 304, headers });
+      const { models } = getChannelConfig(env);
+
+      const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+      let optionsHtml = '';
+      for (let i = 0; i < models.length; i++) {
+        const item = models[i];
+        let displayName = item.name;
+        if (!item.original.includes(':')) {
+          displayName = item.id.length > 24 ? item.id.substring(0, 22) + '...' : item.id;
+        }
+        // 同名模型来自不同通道时补主机名 —— 否则下拉框里会出现两个完全一样的选项
+        if (item.channelHint) displayName += ' · ' + item.channelHint;
+        optionsHtml += `<option value="${escHtml(item.key)}" ${i === 0 ? 'selected' : ''}>${escHtml(displayName)}</option>`;
       }
-      return new Response(page.html, { headers });
+
+      if (models.length === 0) {
+        optionsHtml = '<option value="" disabled selected>未配置模型，请检查环境变量</option>';
+      }
+
+      const html = HTML_CONTENT.replaceAll('{{MODEL_OPTIONS}}', optionsHtml).replaceAll('{{APP_VERSION}}', APP_VERSION);
+      return new Response(html, { headers: HTML_HEADERS });
     }
 
     // Telegram Bot Webhook：命令、Agent 对话与回复发送都在该模块内处理

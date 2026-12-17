@@ -15,7 +15,7 @@
 //     旧版 hits 永不落盘，重启即清零，衰减淘汰其实反映不了真实使用频率。
 
 import { storePutChecked } from '../store/r2.js';
-import { memSnapshotShared, memMutate, memTouchCached } from './store.js';
+import { memSnapshot, memMutate, memTouchCached } from './store.js';
 import { kbMemDir, kbNewMemFile, kbMemMarkdown, kbBackfillMd, kbDeleteKeys } from '../store/kb.js';
 import {
   memNorm, memSubjectKey, memDecayScore, memTokens,
@@ -37,6 +37,15 @@ function normalizeEntry(m) {
     lastUsed: Number(m.lastUsed) || 0
   };
 }
+
+function cloneEntry(m) {
+  return {
+    fact: m.fact, ts: m.ts, file: m.file, kind: m.kind,
+    weight: m.weight, hits: m.hits, lastUsed: m.lastUsed
+  };
+}
+
+function cloneList(arr) { return arr.map(cloneEntry); }
 
 // 归一化 + 完全重复合并（保留较新的那条），并收集需要清理的孤儿 md。
 // 纯函数：ltGet 投影与清理 mutator 共用，CAS 冲突重跑时行为一致。
@@ -69,10 +78,8 @@ function dedupeEntries(raw, chatId) {
 // 读：统一快照的 L2 投影。顺带做两件只发生在旧数据上的事：
 // 完全重复合并（写回清理后的索引）与 md 镜像回补（缺 file 的老条目补建）。
 // 两者合并成一次 CAS 写入；稳态数据（无重复、全有 file）零额外开销。
-// v7.46.0：直接读只读快照；dedupeEntries 的 normalizeEntry 已经为每条构造了
-// 全新对象，返回值不与缓存快照共享，旧版再 cloneList 一遍纯属重复拷贝。
 export async function ltGet(env, chatId) {
-  const snap = await memSnapshotShared(env, chatId);
+  const snap = await memSnapshot(env, chatId);
   const { arr, changed } = dedupeEntries(snap.long, chatId);
 
   let backfilled = false;
@@ -98,7 +105,7 @@ export async function ltGet(env, chatId) {
     // 索引写成功才删孤儿 md：写失败时保持原样，下次加载会重试
     if (res.ok && cleanupOrphans.length) await kbDeleteKeys(env, cleanupOrphans);
   }
-  return arr;
+  return cloneList(arr);
 }
 
 // 超容量时按衰减分淘汰，返回 { kept, dropped }
