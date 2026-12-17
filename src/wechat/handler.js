@@ -30,7 +30,7 @@ import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
 import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
-import { readErrorBody } from '../agent/stability.js';
+import { requestUpstreamJson } from '../upstream-client.js';
 import { toolSaveDoc, toolListDocs, toolReadDoc, toolDeleteDoc, kbSearchDocBody,
   kbReadDocTextCached } from '../kb/doc-tools.js';
 import { kbGetRegistry, KB_DOCS_PREFIX } from '../kb/registry.js';
@@ -1109,7 +1109,7 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
 
       let drawModelId = activeModelId;
       for (const m of modelObjList) {
-        const probe = buildAIRequest(env, m.key, [{ role: 'user', content: drawPrompt }], false);
+        const probe = buildAIRequest(env, m.key, [{ role: 'user', content: drawPrompt }], false, undefined, { advanceKey: false });
         if (probe && probe.isImageAPI) {
           drawModelId = m.key;
           break;
@@ -1119,22 +1119,24 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
       const drawCfg = buildAIRequest(env, drawModelId, [{ role: 'user', content: drawPrompt }], false);
       if (drawCfg && drawCfg.isImageAPI) {
         try {
-          const resp = await fetch(drawCfg.apiUrl, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${drawCfg.currentApiKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(drawCfg.payload),
-            signal: AbortSignal.timeout(60000),
+          // v7.46.0：生图接口同样走统一重试层（429/限流/5xx 自动换 Key 退避）
+          const drawReq = await requestUpstreamJson(env, drawCfg, {
+            deadline: Date.now() + 70000,
+            timeoutMs: 60000,
           });
-          if (!resp.ok) {
-            const errTxt = await readErrorBody(resp, 300);
+          if (!drawReq.ok) {
             await sendWxTypingStatus(env, creds, userId, contextToken, 2);
-            await sendReply(`⚠️ 图像生成接口报错 (HTTP ${resp.status})：${errTxt}`, true);
+            const detail = drawReq.bodyText || drawReq.error || '';
+            if (drawReq.status && drawReq.status >= 400) {
+              await sendReply(`⚠️ 图像生成接口报错 (HTTP ${drawReq.status})：${String(detail).slice(0, 300)}`, true);
+            } else if (drawReq.throttled) {
+              await sendReply('⚠️ 图像生成接口触发限流（已自动重试），请稍后再试。', true);
+            } else {
+              await sendReply('⚠️ 生图请求失败：' + String(detail).slice(0, 300), true);
+            }
             return { processed: true };
           }
-          const imgData = await resp.json();
+          const imgData = drawReq.data;
           const item = (imgData && Array.isArray(imgData.data) && imgData.data[0])
             || (imgData && Array.isArray(imgData.images) && imgData.images[0])
             || null;
@@ -1179,7 +1181,7 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
       typingHeartbeatTimer.unref();
     }
 
-    const modelProbe = buildAIRequest(env, activeModelId, [{ role: 'user', content: userText }], false);
+    const modelProbe = buildAIRequest(env, activeModelId, [{ role: 'user', content: userText }], false, undefined, { advanceKey: false });
     const isDirectImageModel = !!(modelProbe && modelProbe.isImageAPI);
 
     // Agent 开关与会话历史互不依赖，并行读取省掉一次串行 R2 往返
@@ -1288,32 +1290,14 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
         await sendReply('⚠️ ' + aiConfig.error, true);
         return { processed: true };
       }
-      const { apiUrl, currentApiKey, payload } = aiConfig;
-      let aiResponse = null;
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        try {
-          aiResponse = await fetch(apiUrl, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${currentApiKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(45000),
-          });
-          break;
-        } catch (e) {
-          aiResponse = null;
-          if (attempt >= 2) {
-            agentErr = '⚠️ 上游接口请求失败，请稍后再试。';
-            break;
-          }
-          await new Promise(r => setTimeout(r, 1500));
-        }
-      }
+      // v7.46.0：统一重试层——429/限流/5xx 自动轮换 Key 并退避（旧版收到 429 响应直接 break 报错）
+      const aiReq = await requestUpstreamJson(env, aiConfig, {
+        deadline: Date.now() + 60000,
+        timeoutMs: 45000,
+      });
       if (!agentErr) {
-        if (aiResponse && aiResponse.ok) {
-          const aiData = await aiResponse.json();
+        if (aiReq.ok) {
+          const aiData = aiReq.data || {};
           const imgItem = (aiData && Array.isArray(aiData.data) && aiData.data[0])
             || (aiData && Array.isArray(aiData.images) && aiData.images[0])
             || null;
@@ -1333,14 +1317,17 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
             // 与 Agent 路径一致：保存不挡回复
             await deferOrAwait(ctx, tgSaveHistory(env, chatId, finalHist));
           }
+        } else if (aiReq.kind === 'network') {
+          agentErr = '⚠️ 上游接口请求失败，请稍后再试。';
         } else {
           let diag = '';
-          if (aiResponse) {
-            try {
-              diag = `（HTTP ${aiResponse.status}：${await readErrorBody(aiResponse, 300)}）`;
-            } catch (e) {}
+          if (aiReq.status && aiReq.status >= 400) {
+            diag = `（HTTP ${aiReq.status}：${String(aiReq.bodyText || '').slice(0, 300)}）`;
           }
-          agentErr = (multimodalContent ? '⚠️ 当前模型可能不支持图片识别（请发「模型」切换多模态模型）。' : '⚠️ AI 接口请求失败，请稍后再试。') + diag;
+          const head = aiReq.throttled
+            ? '⚠️ 上游服务繁忙或触发限流（已自动重试并切换通道），请稍后再试。'
+            : (multimodalContent ? '⚠️ 当前模型可能不支持图片识别（请发「模型」切换多模态模型）。' : '⚠️ AI 接口请求失败，请稍后再试。');
+          agentErr = head + diag;
         }
       }
     }

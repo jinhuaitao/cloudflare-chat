@@ -19,7 +19,7 @@ import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
 import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
-import { readErrorBody } from '../agent/stability.js';
+import { requestUpstreamJson } from '../upstream-client.js';
 import { toolListDocs, toolSaveDoc, toolReadDoc, toolDeleteDoc } from '../kb/doc-tools.js';
 import { autoOrganizeAndSaveKbDoc, deriveFileDocTitle } from '../kb/organize.js';
 import { isEvolveAdmin, handleEvolveCommand, evolveKbDoc } from '../evolve/index.js';
@@ -998,29 +998,15 @@ export async function handleTgWebhook(request, env, ctx) {
               await tgApi('sendMessage', { chat_id: chatId, text: '⚠️ ' + aiConfig.error, ...replyExtra });
               return;
             }
-            const { apiUrl, currentApiKey, payload } = aiConfig;
-            let aiResponse = null;
-            for (let tgAttempt = 1; tgAttempt <= 2; tgAttempt++) {
-              try {
-                aiResponse = await fetch(apiUrl, {
-                  method: 'POST',
-                  headers: {
-                    'Authorization': `Bearer ${currentApiKey}`,
-                    'Content-Type': 'application/json',
-                  },
-                  body: JSON.stringify(payload),
-                  signal: AbortSignal.timeout(60000)
-                });
-                break;
-              } catch (e) {
-                aiResponse = null;
-                if (tgAttempt >= 2) { agentErr = '上游接口请求失败，请稍后再试。'; break; }
-                await new Promise(function (r) { setTimeout(r, 1500); });
-              }
-            }
+            // v7.46.0：统一重试层——429/限流/5xx 自动轮换 Key、遵守 Retry-After 退避，
+            // 旧版只在网络异常时重试 2 次，收到 429 响应会直接 break 并报错。
+            const aiReq = await requestUpstreamJson(env, aiConfig, {
+              deadline: Date.now() + 70000,
+              timeoutMs: 60000,
+            });
             if (!agentErr) {
-              if (aiResponse && aiResponse.ok) {
-                const aiData = await aiResponse.json();
+              if (aiReq.ok) {
+                const aiData = aiReq.data || {};
                 if (aiData.choices && aiData.choices[0]?.message) {
                   replyText = aiData.choices[0].message.content;
                 } else if (aiData.data && aiData.data[0]?.url) {
@@ -1036,15 +1022,18 @@ export async function handleTgWebhook(request, env, ctx) {
                   // 与 Agent 路径一致：保存不挡回复
                   await deferOrAwait(ctx, tgSaveHistory(env, chatId, finalHist));
                 }
+              } else if (aiReq.kind === 'network') {
+                agentErr = '上游接口请求失败，请稍后再试。';
               } else {
                 let diag = '';
-                if (aiResponse) {
-                  try {
-                    diag = '（HTTP ' + aiResponse.status + (aiResponse.statusText ? ' ' + aiResponse.statusText : '')
-                      + '：' + await readErrorBody(aiResponse, 300) + '）';
-                  } catch (e) {}
+                if (aiReq.status && aiReq.status >= 400) {
+                  diag = '（HTTP ' + aiReq.status + (aiReq.statusText ? ' ' + aiReq.statusText : '')
+                    + '：' + String(aiReq.bodyText || '').slice(0, 300) + '）';
                 }
-                agentErr = (multimodalContent ? "⚠️ 当前模型可能不支持图片识别（请用 /model 切换到支持视觉的多模态模型，如 GPT-4o / Qwen-VL）。" : "⚠️ AI 接口请求失败，请稍后再试。") + diag;
+                const head = aiReq.throttled
+                  ? '⚠️ 上游服务繁忙或触发限流（已自动重试并切换通道），请稍后再试。'
+                  : (multimodalContent ? "⚠️ 当前模型可能不支持图片识别（请用 /model 切换到支持视觉的多模态模型，如 GPT-4o / Qwen-VL）。" : "⚠️ AI 接口请求失败，请稍后再试。");
+                agentErr = head + diag;
               }
             }
           }
