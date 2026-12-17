@@ -925,32 +925,8 @@ export async function handleTgWebhook(request, env, ctx) {
             return null;
           }).catch(() => null);
 
-          // v7.48.0：占位消息不再挡在 Agent / 上游请求之前。
-          // 旧版 await Promise.all([sendChatAction, sendMessage]) 拿到 message_id 后才开始跑 Agent，
-          // 每条消息白等一个 Telegram API 往返（约 100~400ms）才发起第一次模型请求。
-          // 现在占位消息与 Agent 并行发出：进度回调在 message_id 未就绪时先记下最新文案，
-          // 占位消息一就绪就补一次编辑，用户看到的进度信息与旧版一致。
-          let pendingMsgId = null;
-          let pendingProgress = null;
-          let lastProgressEdit = 0;
-          const editPending = (text, force) => {
-            if (!pendingMsgId) return Promise.resolve();
-            const now = Date.now();
-            if (!force && now - lastProgressEdit < 1500) return Promise.resolve();
-            lastProgressEdit = now;
-            return tgApi('editMessageText', { chat_id: chatId, message_id: pendingMsgId, text: String(text).slice(0, 4000) }).catch(() => {});
-          };
-          const pendingReady = Promise.all([sendActionPromise, pendingMsgPromise]).then(([, id]) => {
-            pendingMsgId = id || null;
-            if (pendingMsgId && pendingProgress) {
-              const p = pendingProgress;
-              pendingProgress = null;
-              editPending(p.text, p.force);
-            }
-            return pendingMsgId;
-          });
+          const [, pendingMsgId] = await Promise.all([sendActionPromise, pendingMsgPromise]);
           pendingCleanup = async (err) => {
-            try { await pendingReady; } catch (e) {}
             if (pendingMsgId) tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
             tgApi('sendMessage', { chat_id: chatId, text: '⚠️ 处理消息时出错：' + (err && err.message ? err.message : String(err)), ...replyExtra }).catch(() => {});
           };
@@ -964,13 +940,15 @@ export async function handleTgWebhook(request, env, ctx) {
           const agentOpts = { maxRuntimeMs: webhookBudgetMs, resumeKey: tgAgentResumeKey(chatId), origUserText: historyUserText, ctx: ctx || null, channel: 'tg' };
 
           if (useAgent) {
-            const onProgress = (text, force) => {
-              if (!pendingMsgId) {
-                // 占位消息还没拿到 message_id：先记下最新进度，就绪后由 pendingReady 补发一次编辑
-                pendingProgress = { text: String(text), force: !!force };
-                return;
-              }
-              editPending(text, force);
+            let lastProgressEdit = 0;
+            const onProgress = async (text, force) => {
+              if (!pendingMsgId) return;
+              const now = Date.now();
+              if (!force && now - lastProgressEdit < 1500) return;
+              lastProgressEdit = now;
+              try {
+                await tgApi('editMessageText', { chat_id: chatId, message_id: pendingMsgId, text: String(text).slice(0, 4000) });
+              } catch (e) {}
             };
             const runAgentTurn = (allowTools) => {
               if (resumeState) {
@@ -1019,7 +997,6 @@ export async function handleTgWebhook(request, env, ctx) {
             // 普通非 Agent 模式
             const aiConfig = buildAIRequest(env, targetModelId, history, false);
             if (aiConfig.error) {
-              await pendingReady;
               if (pendingMsgId) {
                 tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
               }
@@ -1077,16 +1054,8 @@ export async function handleTgWebhook(request, env, ctx) {
             }
           }
 
-          // v7.48.0：删占位消息不再阻塞最终回复。有 ctx 时挂 waitUntil 后台删（与发送回复并行），
-          // 没有 ctx（测试/直接调用）保持等待。旧版串行 await 删除再发送，每条回复多等一个 API 往返。
-          await pendingReady;
           if (pendingMsgId) {
-            const delTask = tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
-            if (ctx && typeof ctx.waitUntil === 'function') {
-              try { ctx.waitUntil(delTask); } catch (e) {}
-            } else {
-              await delTask;
-            }
+            await tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
           }
 
           if (agentErr) {

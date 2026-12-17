@@ -354,187 +354,113 @@ export default `  <style>
 
     .message-row::before {
       content: 'AI';
-      flex: 0 0 34px;
-      width: 34px; height: 34px;
-      border-radius: 11px;
+      flex: 0 0 32px;
+      width: 32px; height: 32px;
+      border-radius: 10px;
       background: var(--accent-gradient);
       color: #fff;
       display: grid; place-items: center;
-      font-size: 11px; font-weight: 700; letter-spacing: .3px;
+      font-size: 11px; font-weight: 650;
       user-select: none;
-      box-shadow: 0 4px 12px rgba(79, 94, 232, .24), inset 0 1px 0 rgba(255, 255, 255, .22);
     }
 
     .message-bubble {
       flex: 1; min-width: 0;
-      font-size: 15px; line-height: 1.78;
+      font-size: 15px; line-height: 1.7;
       overflow-wrap: anywhere; word-break: break-word;
     }
     .message-row.user .message-bubble {
       flex: 0 1 auto; max-width: 85%;
       background: var(--user-bubble);
-      border: 1px solid var(--border);
       border-radius: 18px 18px 6px 18px;
-      padding: 11px 17px;
+      padding: 12px 18px;
       white-space: pre-wrap;
-      line-height: 1.68;
-      box-shadow: 0 1px 2px rgba(34, 39, 56, .04);
     }
     .message-row.user .msg-actions { justify-content: flex-end; }
     .message-row:focus-within .msg-actions { opacity: 1; }
     .message-row.ai .message-bubble { padding-top: 3px; }
     .message-row.error-msg .message-bubble { color: var(--danger); }
 
-    /* ---------------- Markdown 正文（回复排版） ---------------- */
+    /* ---------------- Markdown 正文 ---------------- */
     .markdown-body { overflow-wrap: anywhere; }
     .markdown-body > :first-child { margin-top: 0; }
     .markdown-body > :last-child { margin-bottom: 0; }
-    .markdown-body p { margin: 0 0 13px; }
+    .markdown-body p { margin: 0 0 12px; }
     .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 {
-      margin: 22px 0 11px; line-height: 1.38; font-weight: 650; color: var(--text);
-      letter-spacing: -.2px;
+      margin: 20px 0 10px; line-height: 1.35; font-weight: 650;
     }
-    .markdown-body h1 {
-      font-size: 21px; padding-bottom: 8px;
-      border-bottom: 1px solid var(--border);
-    }
-    .markdown-body h2 {
-      font-size: 18.5px; position: relative; padding-left: 12px;
-    }
-    .markdown-body h2::before {
-      content: '';
-      position: absolute; left: 0; top: .3em; bottom: .3em;
-      width: 4px; border-radius: 4px;
-      background: var(--accent-gradient);
-    }
+    .markdown-body h1 { font-size: 20px; }
+    .markdown-body h2 { font-size: 18px; }
     .markdown-body h3 { font-size: 16.5px; }
-    .markdown-body h4 { font-size: 15px; color: var(--text-2); }
-    .markdown-body strong { font-weight: 650; color: var(--text); }
-    .markdown-body ul, .markdown-body ol { margin: 0 0 13px; padding-left: 24px; }
-    .markdown-body li { margin: 5px 0; }
-    .markdown-body li > p { margin: 4px 0; }
-    .markdown-body li > ul, .markdown-body li > ol { margin: 4px 0 2px; }
-    .markdown-body ul > li::marker { color: var(--accent); }
-    .markdown-body ol > li::marker { color: var(--accent); font-weight: 600; }
-    .markdown-body li > input[type="checkbox"] {
-      margin: 0 6px 0 -20px; vertical-align: middle; accent-color: var(--accent);
-    }
+    .markdown-body h4 { font-size: 15.5px; }
+    .markdown-body ul, .markdown-body ol { margin: 0 0 12px; padding-left: 22px; }
+    .markdown-body li { margin: 4px 0; }
     .markdown-body a {
       color: var(--accent); text-decoration: none;
       border-bottom: 1px solid transparent;
       word-break: break-all;
-      transition: border-color .12s ease, color .12s ease;
     }
     .markdown-body a:hover { border-bottom-color: currentColor; }
-    .markdown-body a[target="_blank"]::after {
-      content: '↗'; font-size: .78em; margin-left: 2px;
-      display: inline-block; transform: translateY(-1px); opacity: .75;
-    }
-    .markdown-body hr {
-      border: 0; height: 1px; margin: 20px 0;
-      background: linear-gradient(90deg, transparent, var(--border-strong), transparent);
-    }
+    .markdown-body hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
     .markdown-body blockquote {
-      margin: 0 0 14px;
-      padding: 10px 14px;
-      border-left: 3px solid var(--accent);
-      border-radius: 0 10px 10px 0;
-      background: var(--accent-soft);
+      margin: 0 0 12px;
+      padding: 4px 0 4px 14px;
+      border-left: 3px solid var(--border-strong);
       color: var(--text-2);
     }
     .markdown-body blockquote p { margin: 4px 0; }
-    .markdown-body blockquote > :first-child { margin-top: 0; }
-    .markdown-body blockquote > :last-child { margin-bottom: 0; }
     .markdown-body code {
       background: var(--hover);
-      border: 1px solid var(--border);
-      padding: 1px 6px; border-radius: 6px;
-      font-size: .88em;
+      padding: 1.5px 5px; border-radius: 5px;
+      font-size: .9em;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
     .markdown-body del { color: var(--muted); }
-    .markdown-body .table-wrap {
-      margin: 0 0 14px;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      overflow-x: auto;
-      -webkit-overflow-scrolling: touch;
-      background: var(--panel);
-    }
     .markdown-body table {
-      border-collapse: collapse; margin: 0 0 14px; width: 100%;
-      font-size: 13.5px;
-    }
-    .markdown-body > table {
       display: block; overflow-x: auto; white-space: nowrap;
-      border: 1px solid var(--border); border-radius: 12px;
+      border-collapse: collapse; margin: 0 0 12px; width: 100%; font-size: 14px;
     }
-    .markdown-body .table-wrap table { margin: 0; white-space: nowrap; }
     .markdown-body th, .markdown-body td {
-      border: 0; border-bottom: 1px solid var(--border);
-      padding: 9px 14px; text-align: left;
+      border: 1px solid var(--border); padding: 9px 14px; text-align: left;
     }
-    .markdown-body th {
-      background: var(--bg-soft); font-weight: 650; color: var(--text);
-      font-size: 12.5px; letter-spacing: .2px; white-space: nowrap;
-    }
-    .markdown-body tr:last-child td { border-bottom: 0; }
-    .markdown-body tbody tr:nth-child(even) td { background: var(--bg-soft); }
-    .markdown-body tbody tr:hover td { background: var(--hover); }
-    .markdown-body img {
-      max-width: 100%; height: auto; border-radius: 12px; margin-top: 8px;
-      border: 1px solid var(--border);
-      box-shadow: 0 4px 16px rgba(34, 39, 56, .08);
-    }
+    .markdown-body th { background: var(--bg-soft); font-weight: 600; }
+    .markdown-body tr:nth-child(even) td { background: var(--bg-soft); }
+    .markdown-body img { max-width: 100%; height: auto; border-radius: 8px; margin-top: 8px; }
 
     /* ---------------- 代码块 ---------------- */
     .code-wrapper {
       margin: 0 0 14px;
-      border-radius: 14px;
+      border-radius: 12px;
       overflow: hidden;
-      border: 1px solid rgba(148, 163, 184, .18);
+      border: 1px solid var(--border);
       background: var(--code-bg);
-      box-shadow: 0 6px 20px rgba(15, 18, 32, .12);
     }
     .code-header {
       display: flex; align-items: center; justify-content: space-between;
-      padding: 7px 10px 7px 12px;
-      font-size: 11.5px;
-      color: #9aa3b5;
-      background: rgba(255, 255, 255, .05);
-      border-bottom: 1px solid rgba(255, 255, 255, .05);
+      padding: 6px 10px 6px 13px;
+      font-size: 11.5px; letter-spacing: .4px; text-transform: uppercase;
+      color: #8f97a8;
+      background: rgba(255, 255, 255, .045);
     }
     .code-header > span:first-child {
-      display: inline-flex; align-items: center; gap: 7px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11.5px; letter-spacing: .2px;
-      padding: 2px 9px 2px 8px; border-radius: 999px;
-      background: rgba(255, 255, 255, .07);
-      color: #cbd5e1;
-    }
-    .code-header > span:first-child::before {
-      content: ''; width: 7px; height: 7px; border-radius: 50%;
-      background: #7dd3fc; box-shadow: 0 0 0 2px rgba(125, 211, 252, .18);
-      flex-shrink: 0;
     }
     .copy-btn {
       display: inline-flex; align-items: center; gap: 5px;
-      border: 1px solid transparent; border-radius: 8px;
+      border: 1px solid transparent; border-radius: 7px;
       background: transparent; color: #a7aebd;
       font-size: 11.5px; letter-spacing: 0;
-      padding: 4px 9px; cursor: pointer;
+      padding: 4px 8px; cursor: pointer;
       transition: background .12s ease, color .12s ease;
     }
-    .copy-btn:hover { background: rgba(255, 255, 255, .13); color: #fff; }
+    .copy-btn:hover { background: rgba(255, 255, 255, .12); color: #fff; }
     .copy-btn svg { display: block; flex-shrink: 0; }
     .code-wrapper pre {
-      margin: 0; padding: 14px 16px;
+      margin: 0; padding: 13px 15px;
       overflow-x: auto; background: transparent;
     }
-    .code-wrapper pre::-webkit-scrollbar { height: 5px; }
-    .code-wrapper pre::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .18); border-radius: 6px; }
     .code-wrapper pre code {
-      background: transparent; padding: 0; border: 0;
+      background: transparent; padding: 0;
       color: var(--code-text);
       font-size: 13px; line-height: 1.62;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -548,7 +474,7 @@ export default `  <style>
       margin: 0 0 12px;
       border: 1px solid var(--border);
       background: var(--bg-soft);
-      border-radius: 12px;
+      border-radius: 10px;
       font-size: 12.5px;
       color: var(--text-2);
       overflow: hidden;
@@ -615,12 +541,10 @@ export default `  <style>
     /* 没有明细（旧会话数据）时保持原来的静态胶囊观感 */
     .agent-persona.static {
       display: inline-block;
-      padding: 3px 11px;
-      border: 1px solid transparent;
+      padding: 3px 10px;
+      border: 1px solid var(--border);
       border-radius: 999px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-weight: 550;
+      background: var(--bg-soft);
       user-select: none;
     }
     .agent-persona-head {
@@ -628,13 +552,12 @@ export default `  <style>
       align-items: center;
       gap: 6px;
       max-width: 100%;
-      padding: 3px 11px;
-      border: 1px solid transparent;
+      padding: 3px 10px;
+      border: 1px solid var(--border);
       border-radius: 999px;
-      background: var(--accent-soft);
-      color: var(--accent);
+      background: var(--bg-soft);
+      color: var(--text-2);
       font: inherit;
-      font-weight: 550;
       text-align: left;
       cursor: pointer;
       user-select: none;
@@ -690,7 +613,7 @@ export default `  <style>
       margin: 0 0 12px;
       border: 1px solid var(--border);
       background: var(--bg-soft);
-      border-radius: 12px;
+      border-radius: 10px;
       font-size: 12.5px;
       color: var(--text-2);
       overflow: hidden;
@@ -735,39 +658,33 @@ export default `  <style>
     }
 
     .msg-actions {
-      display: flex; gap: 4px; align-items: center;
-      margin-top: 9px; flex-wrap: wrap;
+      display: flex; gap: 2px; align-items: center;
+      margin-top: 8px; flex-wrap: wrap;
       opacity: 0;
       transition: opacity .14s ease;
     }
-    .message-row:hover .msg-actions,
-    .message-row:focus-within .msg-actions { opacity: 1; }
-    /* 最新一条 AI 回复的操作栏默认半可见，不用先悬停才发现「朗读 / 复制 / 重新生成」 */
-    .messages > .message-row.ai:last-child .msg-actions { opacity: .78; }
-    .messages > .message-row.ai:last-child:hover .msg-actions { opacity: 1; }
+    .message-row:hover .msg-actions { opacity: 1; }
 
     .msg-time {
       font-size: 11px; color: var(--muted);
-      margin-right: 7px; line-height: 28px;
+      margin-right: 7px; line-height: 27px;
       user-select: none; white-space: nowrap;
     }
 
     .icon-btn, .speak-btn {
-      height: 28px; padding: 0 9px;
-      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-      border: 1px solid transparent; border-radius: 9px;
+      width: 27px; height: 27px; padding: 0;
+      display: grid; place-items: center;
+      border: 1px solid transparent; border-radius: 8px;
       background: transparent; color: var(--muted);
-      cursor: pointer; font-family: inherit; font-size: 12px; line-height: 1;
-      white-space: nowrap;
-      transition: background .12s ease, color .12s ease, border-color .12s ease, transform .1s ease;
+      cursor: pointer; font-family: inherit; line-height: 1;
+      transition: background .12s ease, color .12s ease, transform .1s ease;
     }
-    .icon-btn:hover, .speak-btn:hover { background: var(--hover); color: var(--text); }
-    .icon-btn:active, .speak-btn:active { transform: scale(.96); }
+    .icon-btn:hover, .speak-btn:hover { background: rgba(127, 140, 170, .18); color: var(--text); }
+    .icon-btn:active, .speak-btn:active { transform: scale(.92); }
     .icon-btn:focus-visible, .speak-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-    .icon-btn svg, .speak-btn svg { width: 14px; height: 14px; display: block; pointer-events: none; flex-shrink: 0; }
-    .act-label { font-size: 12px; letter-spacing: .1px; }
+    .icon-btn svg, .speak-btn svg { width: 16px; height: 16px; display: block; pointer-events: none; }
 
-    .icon-btn.done { color: var(--accent); background: var(--accent-soft); }
+    .icon-btn.done { color: var(--accent); }
     .icon-btn.done:hover { background: var(--accent-soft); }
 
     .speak-btn.speaking { background: var(--accent-soft); color: var(--accent); }
@@ -776,17 +693,16 @@ export default `  <style>
 
     .agent-progress, .retry-notice {
       font-size: 12px; color: var(--text-2);
-      margin-top: 10px; padding: 9px 12px;
+      margin-top: 10px; padding: 8px 12px;
       background: var(--bg-soft);
-      border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 10px;
       white-space: pre-line;
       overflow-wrap: anywhere;
     }
     /* 进度条现在插在正文之前，补一点下间距，别和回答首行粘在一起 */
     .agent-progress { animation: speakPulse 1.6s infinite ease-in-out; margin-bottom: 10px; }
 
-    /* ---------------- 打字指示器 / 流式光标 ---------------- */
+    /* ---------------- 打字指示器 ---------------- */
     .typing-indicator {
       display: inline-flex; gap: 5px; align-items: center;
       padding: 4px 2px; height: 24px;
@@ -801,17 +717,6 @@ export default `  <style>
     @keyframes typing {
       0%, 80%, 100% { transform: scale(.4); opacity: .4; }
       40%           { transform: scale(1);  opacity: 1; }
-    }
-    /* 流式输出时的渐变光标：比旧版纯色方块更柔和，随回答节奏呼吸闪烁 */
-    .stream-caret {
-      display: inline-block; width: 7px; height: 1.05em; margin-left: 3px;
-      border-radius: 3px; vertical-align: -.16em;
-      background: var(--accent-gradient);
-      animation: caretBlink 1s steps(1) infinite;
-    }
-    @keyframes caretBlink {
-      0%, 55%   { opacity: 1; }
-      56%, 100% { opacity: .18; }
     }
 
     /* ---------------- 空状态 ---------------- */
@@ -1125,11 +1030,8 @@ export default `  <style>
       .suggestion-chip { padding: 14px 12px; gap: 10px; }
       .empty-state .welcome-capabilities { margin-top: 18px; font-size: 11px; }
       .message-row { gap: 10px; padding: 18px 0; }
-      .message-row::before { flex-basis: 30px; width: 30px; height: 30px; border-radius: 10px; }
+      .message-row::before { flex-basis: 28px; width: 28px; height: 28px; border-radius: 9px; }
       .message-row.user .message-bubble { max-width: 90%; padding: 10px 14px; }
-      .markdown-body { font-size: 14.5px; }
-      .markdown-body h1 { font-size: 19px; }
-      .markdown-body h2 { font-size: 17.5px; }
       .scroll-bottom-btn { bottom: 10px; }
       .msg-actions { opacity: 1; }
       .delete-btn { opacity: 1; }

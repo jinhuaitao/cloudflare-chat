@@ -123,17 +123,6 @@ export async function ltSave(env, chatId, fact, opts) {
   const norm = memNorm(text);
   const subject = memSubjectKey(text);
 
-  // v7.48.0：Markdown 镜像与索引 CAS 并行落盘。
-  // 旧版先等索引 CAS 写完，再串行写一次镜像 PUT —— remember 工具调用在 Agent 步骤里
-  // 是同步等待的，模型要多等一个 R2 往返才能拿到工具结果继续下一步。
-  // 镜像文件名/正文在 CAS 之前就确定（CAS 冲突重跑 mutator 复用同一文件名）；
-  // 索引写失败或判定为重复时，把这份没被索引引用的孤儿镜像删掉。
-  const nowTs = Date.now();
-  const memFile = kbNewMemFile();
-  const mdKey = kbMemDir(chatId) + memFile;
-  const hasR2 = !!(env && env.R2);
-  let mdPromise = Promise.resolve(false);
-
   // mutator 闭包变量：CAS 冲突重跑时以最后一轮为准
   let isDup = false;
   let dupHits = 0;
@@ -174,7 +163,7 @@ export async function ltSave(env, chatId, fact, opts) {
     }
     replaced = !!oldFact;
 
-    entry = { fact: text, ts: nowTs, file: memFile, kind, weight, hits: 0, lastUsed: 0 };
+    entry = { fact: text, ts: Date.now(), file: kbNewMemFile(), kind, weight, hits: 0, lastUsed: 0 };
     arr.push(entry);
 
     // 容量控制：淘汰最弱的，与索引同一次写入推进 L3 归档（原子，不丢）
@@ -189,35 +178,24 @@ export async function ltSave(env, chatId, fact, opts) {
         ts: m.ts
       })), memLimits(env).l3);
     }
-  }, {
-    // 快照确认可读后立刻并行写出 md 镜像：与索引 CAS PUT 同时在飞。
-    // 读失败时 onReady 不会被调用，因此不会产生任何盲写（测试断言 put=0）。
-    onReady: () => {
-      if (!hasR2) return;
-      mdPromise = storePutChecked(env, mdKey, kbMemMarkdown(chatId, text, nowTs, { kind, weight }));
-      mdPromise.catch(() => {});
-    }
   });
 
-  if (hasR2 && !res.ok) {
-    // 索引没写成功：删掉并行写出的孤儿镜像（镜像写失败时无需删）
-    if (await mdPromise) await kbDeleteKeys(env, [mdKey]);
+  if (env && env.R2 && !res.ok) {
     return '记忆写入 R2 失败，本次修改未确认保存；请检查 R2 绑定与权限后重试：' + text;
   }
   const replNote = replaced ? '（本条自动覆盖了旧记忆《' + oldFact + '》）' : '';
   if (isDup) {
-    // 重复条目不新增索引：并行写出的镜像不被引用，清掉
-    if (hasR2 && await mdPromise) await kbDeleteKeys(env, [mdKey]);
     return '已记住过，无需重复保存（已把命中次数提到 ' + dupHits + ' 次）：' + text;
   }
   // 未绑定 R2：只留内存，必须如实告知
-  if (!hasR2) {
+  if (!env || !env.R2) {
     return '已暂存于内存（R2 未绑定，Worker 重启后会丢失；按 README 第二步绑定 R2 后可永久记住）'
       + replNote + '：' + text;
   }
 
-  // 镜像与索引并行写出，这里只等镜像结果（通常已随索引一起完成）
-  const okMd = await mdPromise;
+  // md 镜像在索引落盘后写（索引是唯一可信源，镜像只是可读副本）
+  const okMd = await storePutChecked(env, kbMemDir(chatId) + entry.file,
+    kbMemMarkdown(chatId, text, entry.ts, { kind, weight }));
   if (!okMd) {
     return '记忆索引已保存，但 Markdown 镜像写入失败' + replNote + '；请检查 R2 绑定与权限：' + text;
   }

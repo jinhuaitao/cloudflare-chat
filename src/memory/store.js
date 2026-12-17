@@ -164,13 +164,8 @@ export async function memSnapshotShared(env, chatId) {
   return entry.snap;
 }
 
-async function mutateNow(env, chatId, mutator, opts) {
+async function mutateNow(env, chatId, mutator) {
   let entry = await loadShared(env, chatId);
-  // v7.48.0：快照确认可用后、CAS 写入前回调。调用方可借此并行发起附带写入
-  // （如 L2 的 md 镜像），与索引 PUT 同时上路；读失败时不会触发，避免盲写孤儿对象。
-  if (!entry.failed && opts && typeof opts.onReady === 'function') {
-    try { opts.onReady(); } catch (e) {}
-  }
   for (let round = 0; round < CAS_ROUNDS; round++) {
     if (entry.failed) return { ok: false, persisted: false, unchanged: false, snap: cloneSnap(entry.snap) };
     const draft = cloneSnap(entry.snap);
@@ -210,11 +205,11 @@ async function mutateNow(env, chatId, mutator, opts) {
   return { ok: false, persisted: false, unchanged: false, conflict: true, snap: cloneSnap(entry.snap) };
 }
 
-export function memMutate(env, chatId, mutator, opts) {
+export function memMutate(env, chatId, mutator) {
   const id = memSafeId(chatId);
   const state = stateFor(env);
   const previous = state.writes.get(id) || Promise.resolve();
-  const result = previous.then(() => mutateNow(env, id, mutator, opts));
+  const result = previous.then(() => mutateNow(env, id, mutator));
   const settled = result.then(() => {}, () => {});
   state.writes.set(id, settled);
   settled.then(() => {

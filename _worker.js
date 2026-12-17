@@ -4,7 +4,7 @@ import { CORS_HEADERS, TEXT_HEADERS, HTML_HEADERS, SSE_HEADERS, PNG_HEADERS,
   MANIFEST_HEADERS, SW_HEADERS, HEALTH_HEADERS, APP_VERSION } from './src/constants.js';
 import { denyUnauthorized } from './src/auth.js';
 import { hitRateLimit } from './src/rate-limit.js';
-import { getChannelConfig, probeAIChannel, buildAIRequest } from './src/channel.js';
+import { getChannelConfig, buildAIRequest } from './src/channel.js';
 import { readErrorBody } from './src/agent/stability.js';
 import { handleWebAgent } from './src/web-agent.js';
 import { handleKbList } from './src/kb/api.js';
@@ -147,19 +147,6 @@ async function routeRequest(request, env, ctx) {
         // v7.9.0：messages 缺失时不要直接把 undefined 传下去 —— buildAIRequest 内部会读
         // messagesArray.length，抛 TypeError 后被顶层 catch 变成含义不明的 500
         const safeMessages = Array.isArray(body.messages) ? body.messages : [];
-        // v7.48.0：Agent 分支先用轻量探测判断是否生图通道。
-        // 旧版在这里无条件 buildAIRequest：Agent 请求会把全部历史消息映射成 payload、
-        // 算完 lastPrompt 之后直接丢掉，然后 handleWebAgent → tgAgentChat 再建一次。
-        // 探测只查通道表，不碰消息数组；只有生图通道才需要完整 payload。
-        if (body.agent === true) {
-          const probe = probeAIChannel(env, body.model);
-          if (probe.error) {
-            return new Response(JSON.stringify({ error: probe.error }), { status: 500, headers: CORS_HEADERS });
-          }
-          if (!probe.isImageAPI) {
-            return await handleWebAgent(env, body, ctx);
-          }
-        }
         const aiConfig = buildAIRequest(env, body.model, safeMessages, body.agent !== true);
         if (aiConfig.error) {
           return new Response(JSON.stringify({ error: aiConfig.error }), { status: 500, headers: CORS_HEADERS });
@@ -169,7 +156,9 @@ async function routeRequest(request, env, ctx) {
 
         // v6.6.0: Web 端 Agent 模式 —— 复用 Telegram 同一套 ReAct 循环 + 工具链，
         // 进度通过 SSE 事件推送。Web 端对知识库只读（kbReadOnly: true），优先检索知识库文档。
-        // （非生图通道的 Agent 请求已在上方短路走 handleWebAgent）
+        if (body.agent === true && !isImageAPI) {
+          return await handleWebAgent(env, body, ctx);
+        }
 
         if (!isImageAPI) {
           const upstreamResponse = await fetch(apiUrl, {

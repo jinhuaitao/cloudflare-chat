@@ -19,19 +19,6 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
-// 7.49.0：网页端回复排版与操作栏升级——Markdown 排版重做（h1 下划线 / h2 渐变强调条 / 列表
-//   品牌色 marker / 引用块淡底圆角 / 行内代码描边 / 表格圆角滚动容器与斑马纹 / 渐变分隔线 /
-//   图片描边阴影）；代码块语言胶囊 + 圆角阴影 + 细滚动条；外链新标签页打开并带 ↗ 角标
-//   （DOMPurify 放行 target）；操作栏改为图标 + 文字胶囊（朗读/复制/重新生成，复制成功切
-//   「已复制」），最新一条 AI 回复操作栏默认半可见；流式光标改渐变呼吸条；AI 头像/用户气泡
-//   与思考、工具轨迹、专家胶囊视觉统一。
-// 7.48.0：读写与回复速度续作——Web 流式 onDelta 改同步（真正走上游零 Promise 快路径）+ 首字节
-//   SSE 注释 + 尾增量 60ms 定时兜底 flush；上游增量派发空闲快路径；TG 占位消息与 Agent 启动
-//   重叠、占位删除挂 waitUntil；微信 context_token 批量并行/后台落盘；/api/chat 与 loop 改用
-//   probeAIChannel 轻量探测（不再为判断生图构建整份 payload）；Web 默认不写工作记忆时跳过
-//   记忆 R2 读取（新会话首条消息省 6 次 GET/2 个 RTT）；L2 记忆 md 镜像与索引 CAS 并行写
-//   （重复/失败清理孤儿镜像）；知识库同步预热带版本号（read_doc 命中不再重读）；EVO_ENABLED=0
-//   跳过进化提案读取。
 // 7.47.0：R2 读写与知识库读取专项——模型选择统一收口 user-model.js（负结果也缓存、TTL 180s、
 //   写入穿透，默认模型用户每条消息少 1 次 R2 GET）；TG / 微信入站去重落盘改后台串行队列
 //   （消息不再等 R2 写往返，失败回滚仍保序）；断点状态清理跳过已知不存在的 R2 DELETE；
@@ -238,7 +225,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.49.0';
+const APP_VERSION = '7.47.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

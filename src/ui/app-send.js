@@ -109,8 +109,7 @@ export default `  async function sendMessage() {
 
       let isRenderPending = false;
       let lastRenderTime = 0;
-      // v7.49.0：流式光标改为渐变呼吸条（样式见 .stream-caret），与新版排版更协调
-      const cursorHtml = '<span class="stream-caret" aria-hidden="true"></span>';
+      const cursorHtml = '<span style="display:inline-block; width:6px; height:18px; background:var(--brand-color); animation:typing 1s infinite; vertical-align:middle; margin-left:4px; border-radius:2px;"></span>';
       const typingHtml = '<div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div>';
 
       function scheduleUpdateUI(force = false) {

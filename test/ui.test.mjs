@@ -196,25 +196,3 @@ test('app-kb.js 需要的 DOM 节点与接口都已接线', () => {
   assert.ok(HTML_CONTENT.includes('/api/kb/list'), '知识库面板脚本未被拼入页面');
   assert.ok(HTML_CONTENT.includes('kbLoadList'), '知识库面板脚本未被拼入页面');
 });
-
-test('回复排版与操作栏升级已接线（表格容器 / 外链新窗口 / 文字按钮 / 流式光标）', () => {
-  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
-  // 样式：表格圆角滚动容器、h2 强调条、代码块语言胶囊、流式光标、操作按钮文字标签、外链角标
-  assert.ok(HTML_CONTENT.includes('.markdown-body .table-wrap'), '缺少表格圆角滚动容器样式');
-  assert.ok(HTML_CONTENT.includes('.markdown-body h2::before'), '缺少 h2 强调条样式');
-  assert.ok(HTML_CONTENT.includes('.code-header > span:first-child::before'), '缺少代码块语言胶囊样式');
-  assert.ok(HTML_CONTENT.includes('.stream-caret'), '缺少流式光标样式');
-  assert.ok(HTML_CONTENT.includes('.act-label'), '缺少操作按钮文字标签样式');
-  assert.ok(HTML_CONTENT.includes('a[target="_blank"]::after'), '缺少外链角标样式');
-  // 渲染器：表格包容器；外链新窗口 + 安全 rel；DOMPurify 放行 target
-  assert.ok(inline.includes('renderer.table = function'), '未接管 table 渲染（缺圆角容器）');
-  assert.ok(inline.includes('renderer.link = function'), '未接管 link 渲染（外链不能新窗口打开）');
-  assert.ok(inline.includes('noopener noreferrer'), '外链未设置安全的新窗口打开');
-  assert.ok(inline.includes("ADD_ATTR: ['target']"), 'DOMPurify 未放行 target');
-  // 操作栏：朗读 / 复制 / 重新生成都带文字标签；流式光标换成渐变呼吸条
-  assert.ok(inline.includes('class="act-label">朗读'), '朗读按钮缺少文字标签');
-  assert.ok(inline.includes('class="act-label">复制'), '复制按钮缺少文字标签');
-  assert.ok(inline.includes('class="act-label">重新生成'), '重新生成按钮缺少文字标签');
-  assert.ok(inline.includes("'已复制'"), '复制成功未切换按钮文案');
-  assert.ok(inline.includes('class="stream-caret"'), '流式光标未切换到 .stream-caret');
-});

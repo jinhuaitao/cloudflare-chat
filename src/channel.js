@@ -157,44 +157,18 @@ function resolveModelKey(models, value) {
   return entry ? entry.key : null;
 }
 
-// 把模型标识解析到通道元信息（不做 Key 轮询、不构建 payload）。
-// 返回 { error } 或 { found, channel, apiUrl, isImageAPI, isModelScope }。
-function resolveChannel(env, requestedModel) {
-  const { models, modelMap } = getChannelConfig(env);
-  if (models.length === 0) {
-    return { error: "未配置任何可用模型。请在 Worker 的环境变量中设置 API_URL_1 / API_KEY_1 / MODEL_1（或 API_URL / API_KEY / MODEL），保存后重新部署一次。" };
-  }
-  const found = findModelEntry(models, requestedModel) || models[0];
-  const channel = modelMap.get(found.key);
-  if (!channel || !channel.url) return { error: `模型 ${found.id} 对应的 API_URL 未配置或异常` };
-  const apiUrl = channel.url;
-  return {
-    found,
-    channel,
-    apiUrl,
-    isImageAPI: apiUrl.includes('images/generations'),
-    // ModelScope 魔搭生图是异步任务式接口：POST 只返回 task_id，需再轮询 /v1/tasks/{id}。
-    // 用请求域名识别，兼容 api-inference.modelscope.cn / .ai（国际站）。
-    isModelScope: /api-inference\.modelscope\.(cn|ai)/i.test(apiUrl),
-  };
-}
-
-// v7.48.0：轻量探测通道类型（是否生图 / 是否 ModelScope）。
-// /api/chat 的 Agent 分支与 loop.js 的生图预判只需要知道「是不是生图通道」，
-// 旧版直接调 buildAIRequest —— 会把全部历史消息映射成 payload 再丢掉。
-// 纯 CPU 浪费，Agent 请求越多越明显；这里只做查表，不碰 messages。
-function probeAIChannel(env, requestedModel) {
-  const r = resolveChannel(env, requestedModel);
-  if (r.error) return { error: r.error };
-  return { key: r.found.key, apiUrl: r.apiUrl, isImageAPI: r.isImageAPI, isModelScope: r.isModelScope };
-}
-
 // 提取共用的 AI 请求构建逻辑 (DRY原则)
 // v7.1.0：采用 Round-Robin 均匀轮询多 Key，并暴露 channelKeys 供上游 429/5xx 时自动切 Key 重试
 function buildAIRequest(env, requestedModel, messagesArray, isStream, tools) {
-  const resolved = resolveChannel(env, requestedModel);
-  if (resolved.error) return { error: resolved.error };
-  const { found, channel, apiUrl, isImageAPI, isModelScope } = resolved;
+  const { models, modelMap } = getChannelConfig(env);
+
+  if (models.length === 0) {
+    return { error: "未配置任何可用模型。请在 Worker 的环境变量中设置 API_URL_1 / API_KEY_1 / MODEL_1（或 API_URL / API_KEY / MODEL），保存后重新部署一次。" };
+  }
+
+  const found = findModelEntry(models, requestedModel) || models[0];
+  const channel = modelMap.get(found.key);
+  if (!channel || !channel.url) return { error: `模型 ${found.id} 对应的 API_URL 未配置或异常` };
 
   const selectedKey = channel.key;
   const upstreamModel = channel.id;
@@ -208,6 +182,12 @@ function buildAIRequest(env, requestedModel, messagesArray, isStream, tools) {
     currentApiKey = keys[cur];
     keyRoundRobinIdx.set(selectedKey, (cur + 1) % keys.length);
   }
+
+  const apiUrl = channel.url;
+  const isImageAPI = apiUrl.includes('images/generations');
+  // ModelScope 魔搭生图是异步任务式接口：POST 只返回 task_id，需再轮询 /v1/tasks/{id}。
+  // 用请求域名识别，兼容 api-inference.modelscope.cn / .ai（国际站）。
+  const isModelScope = /api-inference\.modelscope\.(cn|ai)/i.test(apiUrl);
 
   let maxTokens = parseInt(env.MAX_TOKENS || '4096', 10);
   if (!(maxTokens > 0)) maxTokens = 16384;
@@ -287,7 +267,6 @@ function buildAIRequest(env, requestedModel, messagesArray, isStream, tools) {
 export {
   getChannelConfig,
   resolveModelKey,
-  probeAIChannel,
   buildAIRequest,
   resetChannelConfigCache,
 };
