@@ -151,15 +151,9 @@ function loadShared(env, chatId) {
   return load;
 }
 
-// v7.47.0：只读引用（不深拷贝）。wmGet/ltGet/arGet 内部都只读并投影成新对象，
-// 共享同一份缓存快照可省掉 memoryLoad 一轮里的 3 次全量深拷贝（最多 240+400 条记忆）。
-export async function memSnapshotRef(env, chatId) {
-  const entry = await loadShared(env, memSafeId(chatId));
-  return entry.snap;
-}
-
 export async function memSnapshot(env, chatId) {
-  return cloneSnap(await memSnapshotRef(env, chatId));
+  const entry = await loadShared(env, memSafeId(chatId));
+  return cloneSnap(entry.snap);
 }
 
 async function mutateNow(env, chatId, mutator) {

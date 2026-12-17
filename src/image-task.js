@@ -1,5 +1,3 @@
-import { requestUpstreamJson } from './upstream-client.js';
-
 // ModelScope 魔搭生图异步任务处理。
 // 魔搭 API-Inference 的 /v1/images/generations 是异步接口：
 //   1) POST（带 X-ModelScope-Async-Mode: true）→ { task_id }
@@ -124,28 +122,27 @@ function pickImageUrl(data) {
 export async function runImageRequest(opts) {
   const { cfg, env, fetchImpl } = opts || {};
   const doFetch = fetchImpl || fetch;
-  const extraHeaders = {};
-  if (cfg.isModelScope) extraHeaders['X-ModelScope-Async-Mode'] = 'true';
+  const headers = {
+    'Authorization': `Bearer ${cfg.currentApiKey}`,
+    'Content-Type': 'application/json',
+  };
+  if (cfg.isModelScope) headers['X-ModelScope-Async-Mode'] = 'true';
 
-  // v7.46.0：提交请求走统一重试层（429/限流/5xx 自动换 Key 退避）
-  const req = await requestUpstreamJson(env, cfg, {
-    deadline: Date.now() + 65000,
-    timeoutMs: 60000,
-    headers: extraHeaders,
-    fetchImpl: doFetch,
-  });
-  if (!req.ok) {
-    const detail = String(req.bodyText || req.error || '').slice(0, 300);
-    if (req.kind === 'network') {
-      return { error: `生图请求失败：${detail}`, status: 0 };
-    }
-    if (req.throttled) {
-      return { error: `生图接口触发限流（已自动重试）：${detail}`, status: req.status || 429 };
-    }
-    return { error: `生图接口报错 (${req.status || '未知'})：${detail}`, status: req.status || 0 };
+  let resp;
+  try {
+    resp = await doFetch(cfg.apiUrl, { method: 'POST', headers, body: JSON.stringify(cfg.payload) });
+  } catch (e) {
+    return { error: `生图请求失败：${e && e.message ? e.message : String(e)}` };
+  }
+  if (!resp.ok) {
+    let detail = '';
+    try { detail = String(await resp.text()).slice(0, 300); } catch (e) {}
+    return { error: `生图接口报错 (${resp.status})：${detail}`, status: resp.status };
   }
 
-  const data = req.data;
+  let data;
+  try { data = await resp.json(); }
+  catch (e) { return { error: '生图接口未返回有效 JSON' }; }
 
   // ModelScope 异步任务：先拿 task_id，再轮询
   if (cfg.isModelScope && data && data.task_id) {
@@ -153,7 +150,7 @@ export async function runImageRequest(opts) {
     const configuredInterval = parseInt((env && env.IMAGE_TASK_INTERVAL_MS) || '', 10);
     return await pollModelScopeTask({
       apiUrl: cfg.apiUrl,
-      apiKey: req.key || cfg.currentApiKey,
+      apiKey: cfg.currentApiKey,
       taskId: data.task_id,
       maxWaitMs: configured > 0 ? configured : undefined,
       intervalMs: configuredInterval > 0 ? configuredInterval : undefined,

@@ -6,7 +6,6 @@
 // 也避免以后改一处忘另一处。
 
 import { buildAIRequest } from '../channel.js';
-import { requestUpstreamJson } from '../upstream-client.js';
 import { toolSaveDoc, kbReadDocTextCached } from './doc-tools.js';
 import { KB_DOCS_PREFIX, kbDocSlug } from './registry.js';
 
@@ -94,16 +93,22 @@ async function autoOrganizeAndSaveKbDoc(env, chatId, activeModelId, docTitle, ra
   const aiCfg = buildAIRequest(env, activeModelId, kbMessages, false);
   if (!aiCfg.error) {
     try {
-      // v7.46.0：统一重试层（429/限流/5xx 自动切 Key 退避）；整理失败仍保留原文不丢数据
-      const req = await requestUpstreamJson(env, aiCfg, {
-        deadline: Date.now() + 60000,
-        timeoutMs: 55000,
+      const resp = await fetch(aiCfg.apiUrl, {
+        method: 'POST',
+        headers: {
+          'Authorization': 'Bearer ' + aiCfg.currentApiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(aiCfg.payload),
+        signal: AbortSignal.timeout(55000),
       });
-      if (req.ok) {
-        const d = req.data;
+      if (resp.ok) {
+        const d = await resp.json();
         if (d && d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content) {
           organizedSummary = String(d.choices[0].message.content).trim();
         }
+      } else {
+        try { await resp.body.cancel(); } catch (e) {}
       }
     } catch (e) {}
   }

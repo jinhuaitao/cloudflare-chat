@@ -5,7 +5,7 @@ import { CORS_HEADERS, TEXT_HEADERS, HTML_HEADERS, SSE_HEADERS, PNG_HEADERS,
 import { denyUnauthorized } from './src/auth.js';
 import { hitRateLimit } from './src/rate-limit.js';
 import { getChannelConfig, buildAIRequest } from './src/channel.js';
-import { requestUpstream, makeUpstreamError } from './src/upstream-client.js';
+import { readErrorBody } from './src/agent/stability.js';
 import { handleWebAgent } from './src/web-agent.js';
 import { handleKbList } from './src/kb/api.js';
 import { handleTgWebhook } from './src/telegram/handler.js';
@@ -110,7 +110,7 @@ async function routeRequest(request, env, ctx) {
           return new Response(JSON.stringify({ error: aiConfig.error }), { status: 500, headers: CORS_HEADERS });
         }
 
-        const { isImageAPI } = aiConfig;
+        const { apiUrl, currentApiKey, payload, isImageAPI, isModelScope } = aiConfig;
 
         // v6.6.0: Web 端 Agent 模式 —— 复用 Telegram 同一套 ReAct 循环 + 工具链，
         // 进度通过 SSE 事件推送。Web 端对知识库只读（kbReadOnly: true），优先检索知识库文档。
@@ -119,34 +119,23 @@ async function routeRequest(request, env, ctx) {
         }
 
         if (!isImageAPI) {
-          // v7.46.0：非 Agent 网页对话同样走统一重试层——429/限流/5xx 自动轮换 Key 并退避，
-          // 兼容「HTTP 200 返回 {"error":...}」的网关错误体，不再把 429 原样甩给前端。
-          const req = await requestUpstream(env, aiConfig, {
-            deadline: Date.now() + 90000,
-            timeoutMs: 60000,
-            handleResponse: async (resp) => {
-              const ct = String(resp.headers.get('content-type') || '');
-              if (/application\/json/i.test(ct) && !/event-stream/i.test(ct)) {
-                const text = await resp.text();
-                let j = null;
-                try { j = JSON.parse(text); } catch (e) {}
-                if (j && j.error && !j.choices && !j.data) throw makeUpstreamError(j.error, resp.status);
-                return { text };
-              }
-              return { resp };
+          const upstreamResponse = await fetch(apiUrl, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${currentApiKey}`,
+              'Content-Type': 'application/json',
             },
+            body: JSON.stringify(payload)
           });
-          if (!req.ok) {
-            const status = req.status && req.status >= 400 ? req.status : (req.throttled ? 429 : 502);
-            const detail = req.bodyText || req.error || '';
-            return new Response(JSON.stringify({ error: `API 报错 (${status}):${String(detail).slice(0, 2048)}` }), {
-              status,
+          if (!upstreamResponse.ok) {
+            // v6.8.7：错误正文限长读取 —— 上游偶发返回超大 HTML 错误页时不再整段读入
+            const errText = await readErrorBody(upstreamResponse, 2048);
+            return new Response(JSON.stringify({ error: `API 报错 (${upstreamResponse.status}):${errText}` }), {
+              status: upstreamResponse.status,
               headers: CORS_HEADERS,
             });
           }
-          const out = req.result;
-          if (out && out.resp) return new Response(out.resp.body, { headers: SSE_HEADERS });
-          return new Response(out && out.text != null ? out.text : '', { headers: SSE_HEADERS });
+          return new Response(upstreamResponse.body, { headers: SSE_HEADERS });
         }
 
         // 生图通道：统一走 runImageRequest（提交 + ModelScope 异步轮询 + 多结构解析）

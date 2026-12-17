@@ -1,10 +1,7 @@
 # R2 读写性能分析报告
 
-> 对象：`cloudflare-chat` v7.47.0（Cloudflare Worker + R2，Telegram / 微信 / 网页三端共用一条 Agent 链路）
+> 对象：`cloudflare-chat` v7.21.0（Cloudflare Worker + R2，Telegram / 微信 / 网页三端共用一条 Agent 链路）
 > 目标：保持功能与数据安全，减少存储操作、重复计算及关键路径等待；旧数据自动迁移并保留原键。
->
-> **v7.47.0 增量**：Web 只读无工作记忆跳过空记忆加载；Telegram/微信接入真实上下文预取；
-> 记忆读取共享只读快照；去重窗口与微信 context_token 写入移出消息关键路径；注册表 etag 同值免整表比较。
 >
 > **v7.20.0 增量**：三层记忆合并为单对象 `kb/mem3/<id>.json` + CAS 条件写。稳态冷读 3→1 次 GET，
 > 每轮沉淀 / 淘汰 / 命中落盘收敛到 1 次原子 PUT，跨 isolate 不再互相覆盖；旧三键作为回滚副本保留。
@@ -361,56 +358,7 @@
 - 对照组对比、自动回滚、影响分排序：纯函数 / 同一份提案文件，零新增 R2 操作。
 - 周期通知：每天最多 1 次 Telegram API 调用，且只在有新提案、回滚或变差时才发；无事不发。
 
-## 八、v7.47.0 读写链路再提速
-
-### 1. Web 只读端跳过空记忆加载
-
-Web 端默认 `kbReadOnly: true` 且 `WEB_WORKING_MEMORY` 关闭：L1 从不写入，L2/L3 也被只读分支跳过。
-旧版仍每轮调用 `memoryLoad`：新会话要先读一次 `kb/mem3/<id>.json`（未命中）再并行探测 5 个旧键，
-**6 次 GET / 2 RTT 必然全部为空**。现在 `tgAgentChat` 在 `workingMemory === false && kbReadOnly`
-时直接跳过记忆加载；`memory` 工具按需检索仍正常读取。Web 首轮 R2 读取从 8 次 GET（记忆 6 + 注册表 1 + 进化 1，约 2 RTT）
-降到 **2 次 GET / 1 RTT**（注册表 + 进化配置并行）。
-
-### 2. Telegram / 微信真实上下文预取
-
-新增 `prefetchAgentContext(env, chatId)`：并行预热记忆快照、知识库注册表、人格存档、进化配置。
-
-- **Telegram**：在发出 `sendChatAction` 与「正在思考」占位消息后立刻发起预取，与两条 Telegram
-  网络往返重叠；`storeGetMeta` 单飞与各模块缓存保证随后 `tgAgentChat` 共享同一次读取，不产生重复 GET。
-- **微信**：与 `agentGetMode` / `tgGetHistory` 同批并发发起（缓存明确为关闭 Agent 模式时跳过），
-  冷启动从「模式/历史 1 RTT + 第二批 1~2 RTT」收敛为同一个 RTT 窗口。
-- 只预热不写 R2、不累加 L2 命中计数（用 `memSnapshot` 而非 `memoryLoad`）。
-
-### 3. 记忆读取共享只读快照
-
-`wmGet / ltGet / arGet` 改为读取 `memSnapshotRef`（只读引用），各自投影成新对象；`memoryLoad`
-一轮不再对同一份三层快照做 3 次全量深拷贝（最多 240 条 L2 + 400 条 L3）。对外导出的 `memSnapshot`
-仍返回独立副本，调用方修改不会污染缓存。
-
-### 4. 消息关键路径减写
-
-- Telegram / 微信去重窗口：内存态同步更新，R2 写入改为串行队列 + `ctx.waitUntil` 后台落盘，
-  每条消息不再等待 1 次 PUT；失败/重试释放同样按队列顺序写回，不会出现旧窗口覆盖新窗口。
-- 微信 `context_token`（`wx_ctx_*` + `wx_last_peer` 两次并行 PUT）：缓存同步更新，R2 写入挂
-  `waitUntil` 后台完成，回复直接使用内存中的最新 token。
-- 重复设置相同的 Agent 开关 / 人格值跳过 PUT；历史内容与上次落盘一致时跳过 PUT。
-
-### 5. 注册表回源与统计口径
-
-- `kbGetRegistryEx` 回源时若新旧 etag 都非空且相等，不再对整表做两次 `JSON.stringify` 比较；
-  etag 不同仍照常使搜索缓存失效。
-- 基准（`node scripts/bench-r2.mjs`，模拟 30ms RTT）：
-
-| 场景 | v7.46.0 | v7.47.0 |
-| :--- | :--- | :--- |
-| Web 首轮 R2 读取（只读无工作记忆） | 8 次 GET / 约 2 RTT（记忆 6 次全空） | **2 次 GET / 1 RTT** |
-| 主链路（未预取） | 10 次读 / 墙钟 154ms | 10 次读 / 墙钟 157ms |
-| 主链路（预取，被 Telegram 网络往返覆盖） | 10 次读 / 墙钟 93ms（仅基准模拟，代码未接入） | **11 次读 / 墙钟 99ms（真实接入，含进化配置 GET）** |
-| 重复设置相同开关/人格 | 每次 1 PUT | **0 PUT** |
-| 每条 Telegram/微信消息去重窗口 | 关键路径等待 1 PUT | **后台落盘，0 关键路径等待** |
-| 每轮 `memoryLoad` 深拷贝次数 | 3 次全量快照拷贝 | **0 次** |
-
-## 九、后续可选优化（本次未做，附原因）
+## 七、后续可选优化（本次未做，附原因）
 
 | 方向 | 收益 | 为什么暂不做 |
 | :--- | :--- | :--- |

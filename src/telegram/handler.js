@@ -18,8 +18,8 @@ import {
 import { AGENT_TOOL_COUNT } from '../agent/tools.js';
 import { lastUserText } from '../agent/history.js';
 import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from '../agent/resume.js';
-import { tgAgentChat, tgAgentResume, prefetchAgentContext } from '../agent/loop.js';
-import { requestUpstreamJson } from '../upstream-client.js';
+import { tgAgentChat, tgAgentResume } from '../agent/loop.js';
+import { readErrorBody } from '../agent/stability.js';
 import { toolListDocs, toolSaveDoc, toolReadDoc, toolDeleteDoc } from '../kb/doc-tools.js';
 import { autoOrganizeAndSaveKbDoc, deriveFileDocTitle } from '../kb/organize.js';
 import { isEvolveAdmin, handleEvolveCommand, evolveKbDoc } from '../evolve/index.js';
@@ -86,21 +86,6 @@ const TG_DEDUP_MAX = 200;
 // 本就存在的并发间隙同级），可接受。
 const TG_DEDUP_CACHE_TTL_MS = 10000;
 let tgDedupCache = null; // { ts, win }
-let tgDedupWriteChain = Promise.resolve();
-// v7.47.0：去重窗口的持久化不再挡在消息处理关键路径上——内存态同步更新，
-// 写 R2 排进串行队列并挂 ctx.waitUntil 后台完成（无 ctx 时仍按原样等待）。
-function persistDedupWindow(env, win, ctx) {
-  let json;
-  try { json = JSON.stringify(win); } catch (e) { return null; }
-  const task = tgDedupWriteChain.catch(() => {})
-    .then(() => storePutChecked(env, TG_DEDUP_KEY, json))
-    .catch(() => {});
-  tgDedupWriteChain = task;
-  if (ctx && typeof ctx.waitUntil === 'function') {
-    try { ctx.waitUntil(task); return null; } catch (e) {}
-  }
-  return task;
-}
 async function loadDedupWindow(env) {
   const now = Date.now();
   if (tgDedupCache && now - tgDedupCache.ts < TG_DEDUP_CACHE_TTL_MS) return tgDedupCache.win;
@@ -112,7 +97,7 @@ async function loadDedupWindow(env) {
   tgDedupCache = { ts: now, win };
   return win;
 }
-async function markUpdateSeen(env, uid, ctx) {
+async function markUpdateSeen(env, uid) {
   if (uid === undefined || uid === null) return false;
   const now = Date.now();
   if (seenUpdateIds.has(uid)) return true;
@@ -124,23 +109,21 @@ async function markUpdateSeen(env, uid, ctx) {
   }
   fresh.push({ id: uid, ts: now });
   if (fresh.length > TG_DEDUP_MAX) fresh.splice(0, fresh.length - TG_DEDUP_MAX);
+  try { await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh)); } catch (e) {}
   tgDedupCache = { ts: now, win: fresh };
   seenUpdateIds.set(uid, now);
   for (const [k, t] of seenUpdateIds) { if (now - t > TG_DEDUP_WINDOW_MS) seenUpdateIds.delete(k); }
-  const task = persistDedupWindow(env, fresh, ctx);
-  if (task) await task;
   return false;
 }
-async function releaseUpdateForRetry(env, uid, ctx) {
+async function releaseUpdateForRetry(env, uid) {
   if (uid === undefined || uid === null) return;
   seenUpdateIds.delete(uid);
   try {
     const win = await loadDedupWindow(env);
     const fresh = win.filter(e => !(e && e.id === uid));
     if (fresh.length !== win.length) {
+      await storePutChecked(env, TG_DEDUP_KEY, JSON.stringify(fresh));
       tgDedupCache = { ts: Date.now(), win: fresh };
-      const task = persistDedupWindow(env, fresh, ctx);
-      if (task) await task;
     }
   } catch (e) {}
 }
@@ -937,15 +920,6 @@ export async function handleTgWebhook(request, env, ctx) {
             return null;
           }).catch(() => null);
 
-          // v7.47.0：占位消息与 typing 的网络往返期间并行预热 Agent 第二批 R2 读取
-          // （记忆快照 / 知识库注册表 / 人格 / 进化配置），把冷读延迟藏进网络等待里。
-          if (useAgent && !resumeState) {
-            const pre = prefetchAgentContext(env, chatId).catch(() => {});
-            if (ctx && typeof ctx.waitUntil === 'function') {
-              try { ctx.waitUntil(pre); } catch (e) {}
-            }
-          }
-
           const [, pendingMsgId] = await Promise.all([sendActionPromise, pendingMsgPromise]);
           pendingCleanup = async (err) => {
             if (pendingMsgId) tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
@@ -1024,15 +998,29 @@ export async function handleTgWebhook(request, env, ctx) {
               await tgApi('sendMessage', { chat_id: chatId, text: '⚠️ ' + aiConfig.error, ...replyExtra });
               return;
             }
-            // v7.46.0：统一重试层——429/限流/5xx 自动轮换 Key、遵守 Retry-After 退避，
-            // 旧版只在网络异常时重试 2 次，收到 429 响应会直接 break 并报错。
-            const aiReq = await requestUpstreamJson(env, aiConfig, {
-              deadline: Date.now() + 70000,
-              timeoutMs: 60000,
-            });
+            const { apiUrl, currentApiKey, payload } = aiConfig;
+            let aiResponse = null;
+            for (let tgAttempt = 1; tgAttempt <= 2; tgAttempt++) {
+              try {
+                aiResponse = await fetch(apiUrl, {
+                  method: 'POST',
+                  headers: {
+                    'Authorization': `Bearer ${currentApiKey}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify(payload),
+                  signal: AbortSignal.timeout(60000)
+                });
+                break;
+              } catch (e) {
+                aiResponse = null;
+                if (tgAttempt >= 2) { agentErr = '上游接口请求失败，请稍后再试。'; break; }
+                await new Promise(function (r) { setTimeout(r, 1500); });
+              }
+            }
             if (!agentErr) {
-              if (aiReq.ok) {
-                const aiData = aiReq.data || {};
+              if (aiResponse && aiResponse.ok) {
+                const aiData = await aiResponse.json();
                 if (aiData.choices && aiData.choices[0]?.message) {
                   replyText = aiData.choices[0].message.content;
                 } else if (aiData.data && aiData.data[0]?.url) {
@@ -1048,18 +1036,15 @@ export async function handleTgWebhook(request, env, ctx) {
                   // 与 Agent 路径一致：保存不挡回复
                   await deferOrAwait(ctx, tgSaveHistory(env, chatId, finalHist));
                 }
-              } else if (aiReq.kind === 'network') {
-                agentErr = '上游接口请求失败，请稍后再试。';
               } else {
                 let diag = '';
-                if (aiReq.status && aiReq.status >= 400) {
-                  diag = '（HTTP ' + aiReq.status + (aiReq.statusText ? ' ' + aiReq.statusText : '')
-                    + '：' + String(aiReq.bodyText || '').slice(0, 300) + '）';
+                if (aiResponse) {
+                  try {
+                    diag = '（HTTP ' + aiResponse.status + (aiResponse.statusText ? ' ' + aiResponse.statusText : '')
+                      + '：' + await readErrorBody(aiResponse, 300) + '）';
+                  } catch (e) {}
                 }
-                const head = aiReq.throttled
-                  ? '⚠️ 上游服务繁忙或触发限流（已自动重试并切换通道），请稍后再试。'
-                  : (multimodalContent ? "⚠️ 当前模型可能不支持图片识别（请用 /model 切换到支持视觉的多模态模型，如 GPT-4o / Qwen-VL）。" : "⚠️ AI 接口请求失败，请稍后再试。");
-                agentErr = head + diag;
+                agentErr = (multimodalContent ? "⚠️ 当前模型可能不支持图片识别（请用 /model 切换到支持视觉的多模态模型，如 GPT-4o / Qwen-VL）。" : "⚠️ AI 接口请求失败，请稍后再试。") + diag;
               }
             }
           }
@@ -1105,14 +1090,14 @@ export async function handleTgWebhook(request, env, ctx) {
     }
 
     const uid = update && update.update_id;
-    if (uid !== undefined && uid !== null && await markUpdateSeen(env, uid, ctx)) {
+    if (uid !== undefined && uid !== null && await markUpdateSeen(env, uid)) {
       return new Response('OK', { status: 200 });
     }
 
     try {
       await processTelegramUpdate(env, update, tgApi);
     } catch (err) {
-      await releaseUpdateForRetry(env, uid, ctx);
+      await releaseUpdateForRetry(env, uid);
       console.log("处理 Telegram 更新异常:", err);
     }
 

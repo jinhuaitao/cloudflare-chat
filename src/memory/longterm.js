@@ -15,7 +15,7 @@
 //     旧版 hits 永不落盘，重启即清零，衰减淘汰其实反映不了真实使用频率。
 
 import { storePutChecked } from '../store/r2.js';
-import { memSnapshotRef, memMutate, memTouchCached } from './store.js';
+import { memSnapshot, memMutate, memTouchCached } from './store.js';
 import { kbMemDir, kbNewMemFile, kbMemMarkdown, kbBackfillMd, kbDeleteKeys } from '../store/kb.js';
 import {
   memNorm, memSubjectKey, memDecayScore, memTokens,
@@ -79,7 +79,7 @@ function dedupeEntries(raw, chatId) {
 // 完全重复合并（写回清理后的索引）与 md 镜像回补（缺 file 的老条目补建）。
 // 两者合并成一次 CAS 写入；稳态数据（无重复、全有 file）零额外开销。
 export async function ltGet(env, chatId) {
-  const snap = await memSnapshotRef(env, chatId);
+  const snap = await memSnapshot(env, chatId);
   const { arr, changed } = dedupeEntries(snap.long, chatId);
 
   let backfilled = false;

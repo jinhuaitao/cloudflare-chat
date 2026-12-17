@@ -7,7 +7,7 @@
 // 3) v7.20.0 起与 L1/L2 同存于 kb/mem3/<chatId>.json 单对象（store.js 统一 CAS 读写）：
 //    L1 溢出 / L2 淘汰的沉淀并入同一次写入，不再有「主写成功、归档写失败」的丢沉淀窗口。
 
-import { memSnapshotRef, memMutate } from './store.js';
+import { memSnapshot, memMutate } from './store.js';
 import { AR_MAX_ITEMS, AR_TEXT_MAX, clipText, memTokens, memNorm, memLimits } from './layers.js';
 
 function normalizeRecord(x) {
@@ -49,7 +49,7 @@ export function applyArchiveRecords(items, records, cap) {
 }
 
 export async function arGet(env, chatId) {
-  const snap = await memSnapshotRef(env, chatId);
+  const snap = await memSnapshot(env, chatId);
   return normalizeArchive(snap.archive, chatId, memLimits(env).l3);
 }
 

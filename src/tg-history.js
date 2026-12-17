@@ -6,8 +6,6 @@ import { storeGet, storePut, storeDelete } from './store/r2.js';
 // ======= Telegram 多轮对话历史（内存 L1 + R2 L2） =======
 const tgHistories = new Map();
 const tgHistoriesExp = new Map();
-// v7.47.0：最近一次已知落盘内容（读回或写入后的 JSON），内容未变时跳过重复 PUT
-const tgHistoriesPersisted = new Map();
 function tgHistoryKey(chatId) { return 'tg_hist_' + chatId; }
 
 function tgTrimHistory(history, env) {
@@ -48,7 +46,6 @@ async function tgGetHistory(env, chatId) {
         // 缓存直接持有刚解析出来的数组（外部拿到的是拷贝，不会污染缓存），
         // 旧版这里连做两次 copy：一次进缓存、一次返回
         mapSetBounded(tgHistories, chatId, h, undefined, tgHistoriesExp);
-        mapSetBounded(tgHistoriesPersisted, chatId, raw, undefined);
         return h.slice();
       }
     } catch (e) {}
@@ -59,17 +56,12 @@ async function tgGetHistory(env, chatId) {
 async function tgSaveHistory(env, chatId, history) {
   const clean = Array.isArray(history) ? history.slice() : [];
   mapSetBounded(tgHistories, chatId, clean, undefined, tgHistoriesExp);
-  const json = JSON.stringify(clean);
-  const prevJson = tgHistoriesPersisted.get(chatId);
-  mapSetBounded(tgHistoriesPersisted, chatId, json, undefined);
-  if (prevJson === json) return;
-  await storePut(env, tgHistoryKey(chatId), json);
+  await storePut(env, tgHistoryKey(chatId), JSON.stringify(clean));
 }
 
 async function tgClearHistory(env, chatId) {
   tgHistories.delete(chatId);
   tgHistoriesExp.delete(chatId);
-  tgHistoriesPersisted.delete(chatId);
   await storeDelete(env, tgHistoryKey(chatId));
 }
 
