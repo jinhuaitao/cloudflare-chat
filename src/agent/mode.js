@@ -21,9 +21,20 @@ async function agentGetMode(env, chatId) {
   return on;
 }
 
+// v7.47.0：同步读缓存（未命中返回 null）。供预取决策使用：只有明确缓存为关闭时
+// 才跳过 Agent 上下文预热，避免非 Agent 模式白白读取记忆/注册表。
+function agentGetModeCached(env, chatId) {
+  const cached = mapGetBounded(tgAgentModeCache, chatId, env && env.R2 ? tgAgentModeExp : null);
+  return typeof cached === 'boolean' ? cached : null;
+}
+
 async function agentSetMode(env, chatId, on) {
-  mapSetBounded(tgAgentModeCache, chatId, !!on, undefined, tgAgentModeExp, MODE_CACHE_TTL_MS);
-  await storePut(env, 'agent_mode_' + chatId, on ? '1' : '0');
+  const val = !!on;
+  const prev = mapGetBounded(tgAgentModeCache, chatId, env && env.R2 ? tgAgentModeExp : null);
+  mapSetBounded(tgAgentModeCache, chatId, val, undefined, tgAgentModeExp, MODE_CACHE_TTL_MS);
+  // 缓存里已是同一个值时不重复写 R2（重复点击 / 幂等设置）
+  if (typeof prev === 'boolean' && prev === val) return;
+  await storePut(env, 'agent_mode_' + chatId, val ? '1' : '0');
 }
 
 // ==================== 专家人格 ====================
@@ -46,13 +57,16 @@ async function agentGetPersona(env, chatId) {
 async function agentSetPersona(env, chatId, id) {
   const raw = String(id || '').trim().toLowerCase();
   const value = (!raw || raw === 'auto' || raw === '自动') ? 'auto' : (normalizePersonaId(raw) || 'auto');
+  const prev = mapGetBounded(tgPersonaCache, chatId, env && env.R2 ? tgPersonaExp : null);
   mapSetBounded(tgPersonaCache, chatId, value, undefined, tgPersonaExp, MODE_CACHE_TTL_MS);
+  if (typeof prev === 'string' && prev === value) return value;
   await storePut(env, PERSONA_KEY_PREFIX + chatId, value);
   return value;
 }
 
 export {
   agentGetMode,
+  agentGetModeCached,
   agentSetMode,
   agentGetPersona,
   agentSetPersona,

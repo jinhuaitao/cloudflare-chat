@@ -2,6 +2,7 @@
 // （v7.1.0 流式实时拦截 DSML 工具调用标记；v7.6.0 读取链路降耗）
 
 import { findImageUrl } from '../utils.js';
+import { makeUpstreamError } from '../upstream-client.js';
 
 // ==================== 上游流式读取（Agent 真流式） ====================
 // 把上游的 SSE 流还原成与「非流式」完全相同的 message 形状：
@@ -48,9 +49,8 @@ async function readUpstreamMessage(resp, onDelta) {
     let ev = null;
     try { ev = JSON.parse(payload); } catch (e) { return false; }
     if (ev && ev.error) {
-      const err = new Error(ev.error.message || JSON.stringify(ev.error));
-      err.name = 'UpstreamSSEError';
-      throw err;
+      // v7.46.0：把上游 error 事件的 type/code/message 一起带上，重试层据此识别限流并切 Key
+      throw makeUpstreamError(ev.error, 200);
     }
     const choice = ev && ev.choices && ev.choices[0];
     if (!choice) return false;
@@ -89,37 +89,49 @@ async function readUpstreamMessage(resp, onDelta) {
     return false;
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    buffer += chunk;
-    const lines = buffer.split('\n');
-    buffer = lines.pop();
-    let stop = false;
-    for (const line of lines) {
-      if (consumeLine(line)) { stop = true; break; }
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      buffer += chunk;
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      let stop = false;
+      for (const line of lines) {
+        if (consumeLine(line)) { stop = true; break; }
+      }
+      if (!sawSSE) {
+        raw += chunk;
+        if (raw.length > 4000000) { try { await reader.cancel(); } catch (e) {} break; }
+      }
+      if (stop) { try { await reader.cancel(); } catch (e) {} break; }
     }
-    if (!sawSSE) {
-      raw += chunk;
-      if (raw.length > 4000000) { try { await reader.cancel(); } catch (e) {} break; }
-    }
-    if (stop) { try { await reader.cancel(); } catch (e) {} break; }
-  }
-  if (buffer.trim()) {
-    try { consumeLine(buffer); } catch (e) { if (e && e.name === 'UpstreamSSEError') throw e; }
+    if (buffer.trim()) consumeLine(buffer);
+  } catch (e) {
+    // v7.46.0：流中途出现 error 事件时先把已排队的增量回调排空再抛出，
+    // 这样调用方（重试层）能知道「已经向前端透传过内容」并触发回滚，避免重试后两段拼接。
+    try { await reader.cancel(); } catch (e2) {}
+    try { await emitChain; } catch (e2) {}
+    throw e;
   }
   try { await emitChain; } catch (e) {}
 
   if (!sawSSE) {
-    try {
-      const j = JSON.parse(raw);
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch (e) {}
+    if (parsed) {
       // 生图通道：兼容 OpenAI data[]、Gemini inlineData、通义 output.results 等多种返回结构
-      const imgUrl = findImageUrl(j);
+      const imgUrl = findImageUrl(parsed);
       if (imgUrl) {
         return { imageUrl: imgUrl, content: '', reasoning: '', toolCalls: [], forwarded: false, finishReason: '' };
       }
-      const ch = j && j.choices && j.choices[0];
+      // v7.46.0：部分网关以 HTTP 200 返回 {"error":{...}}（含 Throttling.ServiceOverloaded）。
+      // 旧版把它当空响应重试两次后报「没有返回有效内容」；现在抛出带分类的错误交给重试层切 Key。
+      const ch = parsed && parsed.choices && parsed.choices[0];
+      if (parsed && parsed.error && !ch) {
+        throw makeUpstreamError(parsed.error, resp.status || 200);
+      }
       const m = ch && (ch.message || ch.delta);
       if (m) {
         return {
@@ -130,7 +142,7 @@ async function readUpstreamMessage(resp, onDelta) {
           finishReason: (ch && ch.finish_reason) || ''
         };
       }
-    } catch (e) {}
+    }
   }
 
   const toolCalls = Array.from(toolMap.keys()).sort((a, b) => a - b).map(k => toolMap.get(k));

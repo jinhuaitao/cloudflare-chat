@@ -23,6 +23,54 @@ function normalizeImageSize(raw) {
 
 let cachedConfig = null;
 const keyRoundRobinIdx = new Map();
+// v7.46.0：上游限流（429 / Throttling.ServiceOverloaded 等）后的 Key 冷却表。
+// 按「上游地址 + Key」隔离：某个 Key 在某个供应商被限流，不影响同一 Key 在其它通道的可用性。
+// 冷却期内 buildAIRequest 轮询会跳过该 Key；全部冷却时选剩余时间最短的一个，
+// 由重试层等待冷却结束后再发起请求，避免持续打爆已被限流的 Key。
+const keyCooldownUntil = new Map();
+const KEY_COOLDOWN_MAX_ENTRIES = 512;
+const KEY_COOLDOWN_MAX_MS = 60000;
+
+function cooldownId(url, key) {
+  return String(url || '') + '\0' + String(key || '');
+}
+
+function markKeyCooldown(url, key, ms) {
+  if (!key) return 0;
+  const ttl = Math.max(0, Math.min(Number(ms) || 0, KEY_COOLDOWN_MAX_MS));
+  if (!ttl) return 0;
+  const id = cooldownId(url, key);
+  const now = Date.now();
+  if (!keyCooldownUntil.has(id) && keyCooldownUntil.size >= KEY_COOLDOWN_MAX_ENTRIES) {
+    for (const [k, until] of keyCooldownUntil) {
+      if (until <= now) keyCooldownUntil.delete(k);
+    }
+    if (keyCooldownUntil.size >= KEY_COOLDOWN_MAX_ENTRIES) {
+      const first = keyCooldownUntil.keys().next().value;
+      if (first !== undefined) keyCooldownUntil.delete(first);
+    }
+  }
+  keyCooldownUntil.set(id, now + ttl);
+  return ttl;
+}
+
+function keyCooldownRemaining(url, key, now) {
+  if (!key) return 0;
+  const id = cooldownId(url, key);
+  const until = keyCooldownUntil.get(id);
+  if (typeof until !== 'number') return 0;
+  const t = typeof now === 'number' ? now : Date.now();
+  const rem = until - t;
+  if (rem <= 0) {
+    keyCooldownUntil.delete(id);
+    return 0;
+  }
+  return rem;
+}
+
+function clearKeyCooldowns() {
+  keyCooldownUntil.clear();
+}
 
 // ======= 统一解析通道配置（带内存缓存） =======
 // 每条模型拆成四个字段：
@@ -121,7 +169,17 @@ function getChannelConfig(env) {
     modelMap.set(key, { ...meta, url: e.url, keys: e.keys });
   }
 
-  cachedConfig = { models, modelMap };
+  // 同一上游模型名被多个通道声明时，按 id 归组：主通道全部 Key 被限流/不可用时，
+  // 重试层可以继续尝试同模型的备用通道（不同供应商/不同地址），而不是直接失败。
+  const byId = new Map();
+  for (const m of models) {
+    const ch = modelMap.get(m.key);
+    if (!ch) continue;
+    if (!byId.has(m.id)) byId.set(m.id, []);
+    byId.get(m.id).push({ key: m.key, url: ch.url, keys: ch.keys });
+  }
+
+  cachedConfig = { models, modelMap, byId };
   return cachedConfig;
 }
 
@@ -139,6 +197,7 @@ function hostOf(url) {
 function resetChannelConfigCache() {
   cachedConfig = null;
   keyRoundRobinIdx.clear();
+  keyCooldownUntil.clear();
 }
 
 // 把各种历史 / 外部传入的模型标识统一解析成当前模型的元信息：
@@ -159,8 +218,8 @@ function resolveModelKey(models, value) {
 
 // 提取共用的 AI 请求构建逻辑 (DRY原则)
 // v7.1.0：采用 Round-Robin 均匀轮询多 Key，并暴露 channelKeys 供上游 429/5xx 时自动切 Key 重试
-function buildAIRequest(env, requestedModel, messagesArray, isStream, tools) {
-  const { models, modelMap } = getChannelConfig(env);
+function buildAIRequest(env, requestedModel, messagesArray, isStream, tools, opts) {
+  const { models, modelMap, byId } = getChannelConfig(env);
 
   if (models.length === 0) {
     return { error: "未配置任何可用模型。请在 Worker 的环境变量中设置 API_URL_1 / API_KEY_1 / MODEL_1（或 API_URL / API_KEY / MODEL），保存后重新部署一次。" };
@@ -172,18 +231,42 @@ function buildAIRequest(env, requestedModel, messagesArray, isStream, tools) {
 
   const selectedKey = channel.key;
   const upstreamModel = channel.id;
+  const apiUrl = channel.url;
 
   const keys = Array.isArray(channel.keys) ? channel.keys : [];
   let currentApiKey = "";
   if (keys.length === 1) {
     currentApiKey = keys[0];
   } else if (keys.length > 1) {
-    const cur = (keyRoundRobinIdx.get(selectedKey) || 0) % keys.length;
-    currentApiKey = keys[cur];
-    keyRoundRobinIdx.set(selectedKey, (cur + 1) % keys.length);
+    const start = (keyRoundRobinIdx.get(selectedKey) || 0) % keys.length;
+    // 优先选冷却已结束的 Key；全部冷却时选剩余冷却最短的那个（重试层会等待它到期）
+    let chosen = -1;
+    for (let off = 0; off < keys.length; off++) {
+      const idx = (start + off) % keys.length;
+      if (keyCooldownRemaining(apiUrl, keys[idx]) <= 0) { chosen = idx; break; }
+    }
+    if (chosen < 0) {
+      let bestRem = Infinity;
+      for (let off = 0; off < keys.length; off++) {
+        const idx = (start + off) % keys.length;
+        const rem = keyCooldownRemaining(apiUrl, keys[idx]);
+        if (rem < bestRem) { bestRem = rem; chosen = idx; }
+      }
+    }
+    if (chosen < 0) chosen = start;
+    currentApiKey = keys[chosen];
+    // v7.46.0：只探测通道类型（是否生图 / 是否多模态）的调用不应消耗轮询位，
+    // 否则每次真实请求前都白转一格，多 Key 时会导致实际请求永远落在同一把 Key 上。
+    if (!(opts && opts.advanceKey === false)) {
+      keyRoundRobinIdx.set(selectedKey, (chosen + 1) % keys.length);
+    }
   }
 
-  const apiUrl = channel.url;
+  // 同模型的备用通道（不同 URL / Key）：主通道全部限流或失败时由重试层接力
+  const fallbackChannels = (byId && byId.get(channel.id) ? byId.get(channel.id) : [])
+    .filter(c => c && c.key !== selectedKey && c.url && Array.isArray(c.keys) && c.keys.length)
+    .map(c => ({ url: c.url, keys: c.keys.slice() }));
+
   const isImageAPI = apiUrl.includes('images/generations');
   // ModelScope 魔搭生图是异步任务式接口：POST 只返回 task_id，需再轮询 /v1/tasks/{id}。
   // 用请求域名识别，兼容 api-inference.modelscope.cn / .ai（国际站）。
@@ -261,7 +344,7 @@ function buildAIRequest(env, requestedModel, messagesArray, isStream, tools) {
     }
   }
 
-  return { apiUrl, currentApiKey, channelKeys: keys, payload, isImageAPI, isModelScope };
+  return { apiUrl, currentApiKey, channelKeys: keys, fallbackChannels, payload, isImageAPI, isModelScope };
 }
 
 export {
@@ -269,4 +352,7 @@ export {
   resolveModelKey,
   buildAIRequest,
   resetChannelConfigCache,
+  markKeyCooldown,
+  keyCooldownRemaining,
+  clearKeyCooldowns,
 };

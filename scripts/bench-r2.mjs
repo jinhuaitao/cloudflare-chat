@@ -16,6 +16,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { memoryLoad } from '../src/memory/index.js';
+import { prefetchAgentContext } from '../src/agent/loop.js';
+import { loadEvolveConfig, __resetEvolveConfigCache } from '../src/evolve/store.js';
 import { kbGetRegistry, kbSaveRegistry } from '../src/kb/registry.js';
 import { toolSaveDoc, toolReadDoc, kbSearchDocBody } from '../src/kb/doc-tools.js';
 import { agentGetPersona, agentGetMode } from '../src/agent/mode.js';
@@ -184,6 +186,7 @@ async function main() {
     });
 
   // 3b) 同一条链路，但第二批在发占位消息之前就预取，被两条 Telegram 网络往返覆盖
+  //     v7.47.0：直接调用真实接入的 prefetchAgentContext（记忆/注册表/人格/进化配置）
   await scenario('主链路（预取：第二批被网络往返覆盖）',
     (env) => kbGetRegistry(env),
     async (env) => {
@@ -193,14 +196,19 @@ async function main() {
         agentGetMode(env, chatId),
         tgGetHistory(env, chatId),
       ]);
-      const pre = Promise.all([
-        memoryLoad(env, chatId, '你好'),
-        kbGetRegistry(env),
-        agentGetPersona(env, chatId),
-      ]);
+      const pre = prefetchAgentContext(env, chatId);
       await telegramGap();
       await pre;
     });
+
+  // 3c) Web 首轮：只读且未开启工作记忆（默认），跳过空记忆的 1~6 次 GET，
+  //     只并行读注册表与进化配置（2 GET / 1 RTT）
+  await scenario('Web 首轮（只读无工作记忆：跳过空记忆）',
+    (env, r2) => {
+      __resetEvolveConfigCache();
+      r2.data.set('kb/docs/registry.json', JSON.stringify([{ file: 'a.md', title: 'A', updated_at: 'v1' }]));
+    },
+    (env) => Promise.all([kbGetRegistry(env), loadEvolveConfig(env)]));
 
   // 4) 热轮次：同一 chatId 再来一轮，全部命中 isolate 缓存
   const warmChat = newChat();

@@ -230,9 +230,14 @@ async function kbGetRegistryEx(env, opts) {
     } else if (obj.text) {
       const p = JSON.parse(obj.text);
       if (Array.isArray(p)) {
-        if (cachedRegistryBucket !== env.R2 || !cachedRegistry
-          || cachedRegistryEtag !== (obj.etag || '')
-          || JSON.stringify(cachedRegistry) !== JSON.stringify(p)) {
+        const newEtag = obj.etag || '';
+        // v7.47.0：两边都有 etag 且相等时无需再做整表 JSON.stringify 比较（R2 etag 随写入变化），
+        // 只有 etag 缺失时才退回内容比较；etag 不同仍按原逻辑使搜索缓存失效。
+        let changed = cachedRegistryBucket !== env.R2 || !cachedRegistry || cachedRegistryEtag !== newEtag;
+        if (!changed && !newEtag) {
+          try { changed = JSON.stringify(cachedRegistry) !== JSON.stringify(p); } catch (e) { changed = true; }
+        }
+        if (changed) {
           kbRegVersion += 1;
           if (cachedRegistryBucket === env.R2 && cachedRegistry) kbExpireRegistryVerification(env);
         }

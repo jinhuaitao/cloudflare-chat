@@ -19,6 +19,21 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.47.0：R2 读写链路再提速——
+//   1) Web 只读且未开启工作记忆（默认）时跳过整段记忆加载（新会话少 6 次 GET / 2 RTT）；
+//   2) Telegram 在发送占位消息的网络往返期间、微信与模式/历史读取并行预热 Agent 第二批
+//      R2 读取（prefetchAgentContext：记忆快照/注册表/人格/进化配置），单飞保证不重复 GET；
+//   3) 记忆读取共享只读快照引用（wmGet/ltGet/arGet 不再各深拷贝一次整份三层快照）；
+//   4) 去重窗口与微信 context_token 的 R2 写入移出消息关键路径（ctx.waitUntil 后台落盘）；
+//   5) 注册表回源 etag 相同时跳过整表 JSON.stringify 比较；重复设置相同开关/人格、
+//      重复保存相同历史不产生多余 PUT。
+// 7.46.0：上游 429 / 限流彻底修复——新增统一重试层 src/upstream-client.js：
+//   429 / Throttling.* / Too many requests / 5xx / 网络抖动统一分类，自动轮换同通道全部 Key
+//   并支持同模型备用通道；被限流的 Key 按 Retry-After 或指数退避进入冷却（buildAIRequest 跳过）；
+//   兼容 HTTP 200 返回 error JSON 与 SSE 流中途 error 事件（已透传内容先回滚再重试）；
+//   Agent 主循环/收尾作答、Web 非 Agent、TG/微信非 Agent 与生图、知识库整理、进化复核、
+//   生图提交全部接入；新增 API_RETRY_MAX_ATTEMPTS / API_RETRY_BASE_MS /
+//   API_RETRY_MAX_WAIT_MS / API_RETRY_JITTER 环境变量。
 // 7.44.0：自我进化效果回测加深——回测结论从 4 档扩展为「档位 + 幅度」
 //   （当前窗口率 − 基线率，百分点，1 位小数，与 verdict 同一口径：关键词
 //   提案看近 miss 率，步数提案看暂停率，只改 ctxBudget 的看暂停+截断率；
@@ -215,7 +230,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.45.0';
+const APP_VERSION = '7.47.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

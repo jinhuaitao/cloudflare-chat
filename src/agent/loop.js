@@ -35,13 +35,15 @@
 import { buildAIRequest } from '../channel.js';
 import { runImageRequest } from '../image-task.js';
 import { parseDSMLToolCalls, stripDSMLBlocks } from './dsml.js';
-import { truncateToolResult, readErrorBody, parseToolArguments, toolCallSignature,
+import { truncateToolResult, parseToolArguments, toolCallSignature,
   trimAgentMessages, trimAgentMessagesEx } from './stability.js';
 import { agentLimits, describeToolCall, toolResultCap } from './limits.js';
 import { agentSaveResumeState } from './resume.js';
 import { readUpstreamMessage } from './upstream.js';
+import { requestUpstream } from '../upstream-client.js';
 import { getAgentTools, execAgentTool, isToolFailureResult, failureRecoveryHint } from './tools.js';
 import { memoryLoad, memoryRecordTurn } from '../memory/index.js';
+import { memSnapshotRef } from '../memory/store.js';
 import { buildAgentSystemPrompt } from './prompt.js';
 import { kbGetRegistry } from '../kb/registry.js';
 import { mapLimit } from '../utils.js';
@@ -71,6 +73,12 @@ const TRUNC_NOTE = '\n\n> ⚠️ 输出达到模型单次长度上限被截断�
 // 兼容旧导出名：失败判定已收敛到 tools.js（前缀表 + 兜底正则），此处仅做转发
 const isToolResultFailure = isToolFailureResult;
 
+function isAbortErr(e) {
+  const nm = e && e.name ? String(e.name) : '';
+  const emsg = String((e && e.message) || '');
+  return nm === 'AbortError' || nm === 'TimeoutError' || /abort/i.test(emsg);
+}
+
 // 最终答案收尾：流式已把正文逐字推完时，截断提示要用增量补发，否则网页端只看得到半截
 async function finalizeAnswer(text, finishReason, streamed, onDelta) {
   const t = String(text || '').trim();
@@ -82,7 +90,9 @@ async function finalizeAnswer(text, finishReason, streamed, onDelta) {
 }
 
 // 收尾作答：不再提供 tools，强制模型把已有结果收成最终答案。
-async function agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, reserveMs) {
+// v7.46.0：收尾请求同样走统一重试层——旧版单次 fetch，遇到 429 直接放弃，
+// 用户前面查到的资料就只剩一句"任务较长"；现在会切 Key / 退避重试。
+async function agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, reserveMs, onReset) {
   const reserve = reserveMs > 0 ? reserveMs : 8000;
   if (Date.now() > deadline - reserve * 0.5) return null;
   const sendMessages = trimAgentMessages(messages, loopStartIdx, ctxBudget).concat([{
@@ -93,22 +103,34 @@ async function agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget
   // 但能让 buildAIRequest 识别这是 Agent 步骤，同样享受 AGENT_TEMPERATURE 低温采样
   const cfg = buildAIRequest(env, targetModelId, sendMessages, true, []);
   if (cfg.error) return null;
-  let resp;
-  try {
-    const remainMs = Math.max(0, deadline - Date.now());
-    resp = await fetch(cfg.apiUrl, {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + cfg.currentApiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify(cfg.payload),
-      // v7.9.0：与主循环一致，贴合 deadline。旧版下限 8 秒，剩余 3 秒时仍会等 8 秒，
-      // 用户拿到的是"超时"而不是已经整理好的部分答案
-      signal: AbortSignal.timeout(Math.max(3000, Math.min(60000, remainMs - 300)))
-    });
-  } catch (e) { return null; }
-  if (!resp.ok) { try { await resp.body.cancel(); } catch (e) {} return null; }
-  let msg;
-  try { msg = await readUpstreamMessage(resp, onDelta); }
-  catch (e) { return null; }
+  let wrapStreamed = false;
+  const wrapDelta = typeof onDelta === 'function'
+    ? async (text, kind) => {
+        if (kind === 'content') wrapStreamed = true;
+        return onDelta(text, kind);
+      }
+    : onDelta;
+  const req = await requestUpstream(env, cfg, {
+    deadline,
+    timeoutMs: 60000,
+    reserveMs: 500,
+    handleResponse: async (resp) => {
+      try {
+        return await readUpstreamMessage(resp, wrapDelta);
+      } catch (e) {
+        if (wrapStreamed) {
+          if (typeof onReset === 'function') {
+            try { await onReset(); } catch (e2) {}
+          } else {
+            e.retryable = false;
+          }
+        }
+        throw e;
+      }
+    },
+  });
+  if (!req.ok) return null;
+  const msg = req.result;
   const clean = stripDSMLBlocks(msg.content || '').trim();
   if (!clean) return null;
   if (msg.forwarded && clean === String(msg.content || '').trim()) {
@@ -163,6 +185,20 @@ function withTimeout(promise, ms, fallback) {
     .finally(() => { if (timer) clearTimeout(timer); });
 }
 
+// v7.47.0：把 Agent 第二批 R2 读取提前发起（记忆快照 / 知识库注册表 / 人格 / 进化配置）。
+// Telegram 端在发「正在思考」占位消息时调用，与两条 Telegram 网络往返重叠；
+// 微信端在并发读取模式/历史时一起调用。store 层单飞 + 模块缓存保证后续 tgAgentChat
+// 共享同一次读取（不会产生重复 GET）；只预热不写 R2，也不累加 L2 命中计数。
+function prefetchAgentContext(env, chatId) {
+  if (!env || !env.R2) return Promise.resolve();
+  return Promise.all([
+    memSnapshotRef(env, chatId).catch(() => null),
+    kbGetRegistry(env).catch(() => null),
+    agentGetPersona(env, chatId).catch(() => 'auto'),
+    loadEvolveConfig(env).catch(() => null),
+  ]);
+}
+
 async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTools, onProgress, opts) {
   // v7.9.0：外部历史先清洗再进上下文。
   // Web 端的 messages 完全由浏览器提供，旧版原样拼进去 —— 客户端可以塞一条 role=system
@@ -177,7 +213,7 @@ async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTool
   // 生图模型直通：文生图通道（含 ModelScope 异步任务）不应进 ReAct 循环当对话用，
   // 否则 POST 只返回 task_id / data[]，被解析成空内容 → 「连续两次没有返回有效内容」。
   // 这里在加载记忆/知识库之前就探测并短路，走统一的生图请求分支。
-  const imageProbe = buildAIRequest(env, targetModelId, [{ role: 'user', content: query }], false);
+  const imageProbe = buildAIRequest(env, targetModelId, [{ role: 'user', content: query }], false, undefined, { advanceKey: false });
   if (imageProbe && !imageProbe.error && imageProbe.isImageAPI) {
     try {
       if (typeof onProgress === 'function') {
@@ -198,10 +234,14 @@ async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTool
   // 内部并行读取，外层仍然只占一个等待位——多读两层不等于多等两轮。
   // v7.13.0：人格也走同一个等待位，命中 L1 缓存时零成本，冷缓存时与另外两读重叠。
   const r2BudgetMs = Math.max(500, Math.min(3000, (opts && opts.r2BudgetMs) || 1500));
+  // v7.47.0：Web 端只读且未开启工作记忆（默认）时，L1 永远不会被写入，注入的 L2/L3 也
+  // 被 readOnly 跳过——旧版仍每轮读一次 mem3，新会话还要并行探测 5 个旧键（6 次 GET / 2 RTT），
+  // 结果必然为空。直接跳过这次加载，公开网页首轮少 1~2 个 R2 往返。
+  const skipMemoryLoad = !!(opts && opts.workingMemory === false && opts.kbReadOnly);
   // v7.22.0 自我进化：overlay 与记忆/注册表/人格并行加载，180 秒缓存，
   // 抖动时回落为「无 overlay」（行为与旧版一致），绝不拖住首字。
   const [memoryBundle, kbDocs, savedPersona, evolveConfig] = await Promise.all([
-    withTimeout(memoryLoad(env, chatId, query, { readOnly: kbReadOnly }), r2BudgetMs, null),
+    skipMemoryLoad ? Promise.resolve(null) : withTimeout(memoryLoad(env, chatId, query, { readOnly: kbReadOnly }), r2BudgetMs, null),
     withTimeout(kbGetRegistry(env), r2BudgetMs, null),
     // 显式人格沿用 truthy 语义：既然不会用存档，就不发起可能阻塞的 R2 读取。
     (opts && opts.persona) ? Promise.resolve(opts.persona)
@@ -525,87 +565,82 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
     const cfg = buildAIRequest(env, targetModelId, sendMessages, useUpstreamStream, tools);
     if (cfg.error) return { error: cfg.error };
 
-    const keyPool = Array.isArray(cfg.channelKeys) && cfg.channelKeys.length > 0 ? cfg.channelKeys : [cfg.currentApiKey];
-    // v7.9.0：上游偶发返回空响应（流式场景尤其常见，SSE 只发了一个 [DONE]）。
-    // 旧版直接判定"AI 没有返回有效内容"把整轮判死，用户只能重新提问。
-    // 现在只要还有充裕时间就原地重试一次，不消耗推理步数。
+    // v7.46.0：统一重试客户端负责 429/限流/5xx/网络抖动的多 Key 轮换、Key 冷却与退避，
+    // 并把「读流」也纳入重试范围（200 JSON 错误体、SSE error 事件同样能触发切 Key）。
     let msg = null;
     let emptyRounds = 0;
+    let retryNoticeShown = false;
     while (true) {
-      let resp = null;
-      let lastFetchErr = null;
-      const maxAttempts = (Date.now() < deadline - 12000) ? 2 : 1;
+      let stepStreamed = false;
+      const stepDelta = typeof onDelta === 'function'
+        ? async (text, kind) => {
+            if (kind === 'content') stepStreamed = true;
+            return onDelta(text, kind);
+          }
+        : onDelta;
+      const reqResult = await requestUpstream(env, cfg, {
+        deadline,
+        timeoutMs: 180000,
+        reserveMs: 800,
+        onRetry: (info) => {
+          if (retryNoticeShown) return;
+          retryNoticeShown = true;
+          const why = info.throttled ? '上游触发限流' : (info.kind === 'cooldown' ? '等待可用通道' : '上游繁忙');
+          fireProgress(stepLabel + '\n（' + why + '，正在自动切换通道重试…）', true);
+        },
+        handleResponse: async (resp) => {
+          try {
+            return await readUpstreamMessage(resp, stepDelta);
+          } catch (e) {
+            if (stepStreamed) await rollbackStreamed(true);
+            throw e;
+          }
+        },
+      });
 
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const activeKey = attempt === 0
-          ? cfg.currentApiKey
-          : keyPool[(keyPool.indexOf(cfg.currentApiKey) + attempt) % keyPool.length];
-        try {
-          const remainMs = Math.max(0, deadline - Date.now());
-          // 贴合 deadline：旧版下限写死 15 秒，剩余预算只有 5 秒时仍会等满 15 秒，
-          // 收尾时间被吃光，用户只能看到"超时且无结果"
-          const fetchTimeoutMs = Math.max(3000, Math.min(180000, remainMs - 300));
-          resp = await fetch(cfg.apiUrl, {
-            method: 'POST',
-            headers: { 'Authorization': 'Bearer ' + activeKey, 'Content-Type': 'application/json' },
-            body: JSON.stringify(cfg.payload),
-            signal: AbortSignal.timeout(fetchTimeoutMs)
-          });
-          lastFetchErr = null;
-          if (resp.ok) break;
-          const isTransient = resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504;
-          if (isTransient && attempt + 1 < maxAttempts && Date.now() < deadline - 10000) {
-            try { if (resp.body) await resp.body.cancel(); } catch (e) {}
-            await new Promise(r => setTimeout(r, 900 * (attempt + 1)));
-            continue;
-          }
-          break;
-        } catch (e) {
-          lastFetchErr = e;
-          const nm = e && e.name ? String(e.name) : '';
-          const emsg = String((e && e.message) || '');
-          const aborted = nm === 'AbortError' || nm === 'TimeoutError' || /abort/i.test(emsg);
-          if (aborted) break;
-          if (attempt + 1 < maxAttempts && Date.now() < deadline - 10000) {
-            await new Promise(r => setTimeout(r, 800));
-            continue;
-          }
+      if (!reqResult.ok) {
+        const kind = reqResult.kind;
+        if (kind === 'config') return { error: reqResult.error };
+        if (kind === 'network') {
+          const e = reqResult.errorObj || new Error(reqResult.error || '网络错误');
+          const aborted = !!reqResult.aborted || isAbortErr(e);
+          if (aborted && Date.now() >= deadline - 2000) return await pauseForResume();
+          if (aborted) return { error: '上游响应超时，请重试或换个问法' };
+          return { error: '网络错误：' + (reqResult.error || (e && e.message) || String(e)) };
         }
-      }
-
-      if (lastFetchErr) {
-        const nm = lastFetchErr && lastFetchErr.name ? String(lastFetchErr.name) : '';
-        const emsg = String((lastFetchErr && lastFetchErr.message) || '');
-        const aborted = nm === 'AbortError' || nm === 'TimeoutError' || /abort/i.test(emsg);
-        if (aborted && Date.now() >= deadline - 2000) return await pauseForResume();
-        if (aborted) return { error: '上游响应超时，请重试或换个问法' };
-        return { error: '网络错误：' + (emsg || String(lastFetchErr)) };
-      }
-
-      if (!resp.ok) {
-        const t = await readErrorBody(resp, 2048);
+        if (kind === 'handler') {
+          const e = reqResult.errorObj || new Error(reqResult.error || '上游返回错误');
+          if (isAbortErr(e)) {
+            await rollbackStreamed(stepStreamed);
+            if (Date.now() >= deadline - 2000) return await pauseForResume();
+            return { error: '上游响应超时，请重试或换个问法' };
+          }
+          if (reqResult.throttled) {
+            return {
+              error: 'API 报错 (429)：上游服务繁忙或触发限流，已自动重试并切换通道仍失败，请稍后再试。'
+                + (reqResult.error ? String(reqResult.error).slice(0, 300) : '')
+            };
+          }
+          if (e && e.name === 'UpstreamSSEError') return { error: '上游返回错误：' + (reqResult.error || e.message) };
+          return { error: '网络错误：' + (reqResult.error || String(e)) };
+        }
+        // http 错误：保留原有首步 4xx 无工具降级判定
+        const status = reqResult.status || 0;
+        const t = reqResult.bodyText || '';
         if (allowTools && step === 0 &&
-            ((resp.status >= 400 && resp.status < 500 && resp.status !== 401 && resp.status !== 429) || /tool|function|unsupported|vision|image/i.test(t))) {
+            ((status >= 400 && status < 500 && status !== 401 && status !== 429) || /tool|function|unsupported|vision|image/i.test(t))) {
           return { fallback: true };
         }
-        return { error: 'API 报错 (' + resp.status + ')：' + String(t).slice(0, 500) };
-      }
-
-      try {
-        msg = await readUpstreamMessage(resp, onDelta);
-      } catch (e) {
-        const nm = e && e.name ? String(e.name) : '';
-        const emsg = String((e && e.message) || '');
-        const aborted = nm === 'AbortError' || nm === 'TimeoutError' || /abort/i.test(emsg);
-        if (aborted) {
-          await rollbackStreamed(true);
-          if (Date.now() >= deadline - 2000) return await pauseForResume();
-          return { error: '上游响应超时，请重试或换个问法' };
+        if (reqResult.throttled || status === 429) {
+          return {
+            error: 'API 报错 (429)：上游服务繁忙或触发限流，已自动重试并切换通道仍失败，请稍后再试。'
+              + (t ? String(t).slice(0, 300) : '')
+          };
         }
-        if (nm === 'UpstreamSSEError') return { error: '上游返回错误：' + emsg };
-        return { error: '网络错误：' + (emsg || String(e)) };
+        return { error: 'API 报错 (' + status + ')：' + String(t).slice(0, 500) };
       }
 
+      msg = reqResult.result;
       if (msg.imageUrl) {
         return { text: '[🖼️ 点击查看生成的图片](' + msg.imageUrl + ')', usedTools: false, isImage: true };
       }
@@ -651,7 +686,7 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
     const accumulatedDup = toolCalls.length > 0 && (sigCount.get(stepSig) || 0) >= 3;
     if (consecutiveDup || accumulatedDup) {
       await rollbackStreamed(msg.forwarded);
-      const wrapEarly = await agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, wrapReserveMs);
+      const wrapEarly = await agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, wrapReserveMs, rollbackStreamed);
       if (wrapEarly && wrapEarly.text) return { text: wrapEarly.text, usedTools: true, streamed: !!wrapEarly.streamed };
       const prefix = stripDSMLBlocks(assistantText).trim();
       return { text: (prefix ? prefix + '\n\n' : '') + '（检测到重复调用同一工具，已停止以避免空转；请换个问法或补充信息后重试）', usedTools: true };
@@ -876,7 +911,7 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
     }
   }
 
-  const wrapUp = await agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, wrapReserveMs);
+  const wrapUp = await agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, wrapReserveMs, rollbackStreamed);
   if (wrapUp && wrapUp.text) return { text: wrapUp.text, usedTools: true, streamed: !!wrapUp.streamed };
   const t = stripDSMLBlocks(lastAssistantText());
   const tail = t ? '\n\n已产出：\n' + t : (toolDigest(4) ? '\n\n' + toolDigest(4) : '');
@@ -890,6 +925,7 @@ export {
   isToolResultFailure,
   extractMsgPlainText,
   tgAgentDeadline,
+  prefetchAgentContext,
   tgAgentChat,
   tgAgentResume,
   tgAgentRunLoop,

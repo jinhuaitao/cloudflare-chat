@@ -9,6 +9,7 @@
 // 提案保持待审批——复核是加分项，不是门禁。
 
 import { buildAIRequest } from '../channel.js';
+import { requestUpstreamJson } from '../upstream-client.js';
 
 const EVO_REVIEW_MAX_CHARS = 1000;
 
@@ -51,26 +52,21 @@ async function reviewEvolveProposalWithLLM(env, proposal, opts) {
   const url = req.apiUrl || req.url;
   const key = req.currentApiKey || req.apiKey;
   if (!url || !key) return { ok: false, error: '上游地址或密钥缺失' };
-  let resp;
+  let res;
   try {
-    resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify(req.payload),
-      signal: AbortSignal.timeout((opts && opts.timeoutMs) || 30000),
+    // v7.46.0：走统一重试层（429/限流/5xx 自动切 Key 退避）
+    res = await requestUpstreamJson(env, req, {
+      deadline: Date.now() + 60000,
+      timeoutMs: (opts && opts.timeoutMs) || 30000,
     });
   } catch (e) {
     return { ok: false, error: '复核请求失败：' + (e && e.message ? e.message : String(e)) };
   }
-  if (!resp || !resp.ok) {
-    return { ok: false, error: '上游返回 ' + (resp ? resp.status : '无响应') };
+  if (!res.ok) {
+    if (res.kind === 'network') return { ok: false, error: '复核请求失败：' + (res.error || '网络错误') };
+    return { ok: false, error: '上游返回 ' + (res.status || (res.throttled ? 429 : '无响应')) };
   }
-  let data = null;
-  try {
-    data = await resp.json();
-  } catch (e) {
-    return { ok: false, error: '复核结果无法解析' };
-  }
+  const data = res.data;
   const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
   const msg = choice && choice.message ? choice.message : null;
   const text = String((msg && (msg.content || '')) || (choice && choice.text) || '').trim().slice(0, EVO_REVIEW_MAX_CHARS);
@@ -146,24 +142,20 @@ async function suggestEvolveChangeWithLLM(env, proposal, summary) {
   const url = req.apiUrl || req.url;
   const key = req.currentApiKey || req.apiKey;
   if (!url || !key) return { ok: false, error: '上游地址或密钥缺失' };
-  let resp;
+  let res;
   try {
-    resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify(req.payload),
-      signal: AbortSignal.timeout(30000),
+    res = await requestUpstreamJson(env, req, {
+      deadline: Date.now() + 60000,
+      timeoutMs: 30000,
     });
   } catch (e) {
     return { ok: false, error: '诊断请求失败' };
   }
-  if (!resp || !resp.ok) return { ok: false, error: '上游返回 ' + (resp ? resp.status : '无响应') };
-  let data = null;
-  try {
-    data = await resp.json();
-  } catch (e) {
-    return { ok: false, error: '诊断结果无法解析' };
+  if (!res.ok) {
+    if (res.kind === 'network') return { ok: false, error: '诊断请求失败' };
+    return { ok: false, error: '上游返回 ' + (res.status || (res.throttled ? 429 : '无响应')) };
   }
+  const data = res.data;
   const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
   const msg = choice && choice.message ? choice.message : null;
   const text = String((msg && (msg.content || '')) || (choice && choice.text) || '').trim();
