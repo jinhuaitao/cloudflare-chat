@@ -10,6 +10,7 @@ import { kbGetRegistry, kbGetRegistryEx, kbSaveRegistry, kbMutateRegistry,
 import { toolSaveDoc, toolReadDoc, toolListDocs, toolDeleteDoc,
   kbReadDocTextCached, kbSearchDocBodyEx } from '../src/kb/doc-tools.js';
 import { extractTagLine, cleanDocTitle, deriveFileDocTitle, autoOrganizeAndSaveKbDoc } from '../src/kb/organize.js';
+import { handleKbDoc, KB_DOC_PREVIEW_MAX } from '../src/kb/api.js';
 
 function makeR2(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -843,4 +844,76 @@ test('小文档仍受 64 篇容量限制，且各桶正文缓存隔离', async (
   const other = makeR2({ 'kb/docs/budget0.md': '独立桶正文' });
   assert.equal(await kbReadDocTextCached({ R2: other }, 'kb/docs/budget0.md', 'v1'), '独立桶正文');
   assert.equal(other.stats.get, 1);
+});
+
+// ==================== 网页端知识库正文只读预览接口 ====================
+
+function kbDocUrl(title) {
+  return 'http://localhost/api/kb/doc?title=' + encodeURIComponent(title);
+}
+
+test('handleKbDoc 返回剥离 frontmatter 的正文与元信息（只读、不写 R2）', async () => {
+  const r2 = makeR2({
+    'kb/docs/甲文档.md': docBody('甲文档', '# 正文标题\n\n这里是**正文**内容', 'tags: 运维, 容器'),
+  });
+  const env = { R2: r2 };
+  // 先预热注册表（首次读取会自愈重建并写回 registry.json，这是既有行为），再验证接口本身零写入
+  await kbGetRegistry(env);
+  r2.stats.put = 0;
+  const url = new URL(kbDocUrl('甲文档'));
+  const res = await handleKbDoc(new Request(url), env, url);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.title, '甲文档');
+  assert.equal(data.file, '甲文档.md');
+  assert.equal(data.content.startsWith('---'), false, 'frontmatter 不应出现在预览正文里');
+  assert.ok(data.content.includes('# 正文标题'));
+  assert.ok(data.content.includes('这里是**正文**内容'));
+  assert.equal(data.truncated, false);
+  assert.deepEqual(data.tags, ['运维', '容器']);
+  assert.ok(data.chars > 0);
+  assert.equal(r2.stats.put, 0, '只读接口不得写入 R2');
+});
+
+test('handleKbDoc 参数校验、未找到、未绑定 R2 与口令校验', async () => {
+  const r2 = makeR2({ 'kb/docs/甲文档.md': docBody('甲文档', '内容') });
+  const env = { R2: r2 };
+
+  const emptyUrl = new URL('http://localhost/api/kb/doc');
+  const r400 = await handleKbDoc(new Request(emptyUrl), env, emptyUrl);
+  assert.equal(r400.status, 400);
+  assert.equal((await r400.json()).ok, false);
+
+  const missUrl = new URL(kbDocUrl('不存在的文档'));
+  const r404 = await handleKbDoc(new Request(missUrl), env, missUrl);
+  assert.equal(r404.status, 404);
+  assert.equal((await r404.json()).ok, false);
+
+  const unboundUrl = new URL(kbDocUrl('甲文档'));
+  const r503 = await handleKbDoc(new Request(unboundUrl), { }, unboundUrl);
+  assert.equal(r503.status, 503);
+
+  const lockedEnv = { R2: r2, ACCESS_PASSWORD: 'secret' };
+  const lockedUrl = new URL(kbDocUrl('甲文档'));
+  const r401 = await handleKbDoc(new Request(lockedUrl), lockedEnv, lockedUrl);
+  assert.equal(r401.status, 401);
+  const r200 = await handleKbDoc(
+    new Request(lockedUrl, { headers: { 'X-Access-Token': 'secret' } }),
+    lockedEnv, lockedUrl);
+  assert.equal(r200.status, 200);
+  assert.equal((await r200.json()).ok, true);
+});
+
+test('handleKbDoc 长文档按上限截断并标注 truncated', async () => {
+  const longText = '长'.repeat(KB_DOC_PREVIEW_MAX + 500);
+  const r2 = makeR2({ 'kb/docs/长文档.md': docBody('长文档', longText) });
+  const env = { R2: r2 };
+  const url = new URL(kbDocUrl('长文档'));
+  const res = await handleKbDoc(new Request(url), env, url);
+  const data = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(data.truncated, true);
+  assert.equal(data.content.length, KB_DOC_PREVIEW_MAX);
+  assert.equal(data.chars, KB_DOC_PREVIEW_MAX + 500);
 });

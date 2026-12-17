@@ -26,9 +26,33 @@ export default `</head>
       </select>
     </div>
     <div class="settings-field">
+      <label class="settings-label" for="themeSetting">外观主题</label>
+      <select id="themeSetting" class="settings-select">
+        <option value="auto">跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
+    </div>
+    <div class="settings-field">
+      <label class="settings-label" for="sendKeySetting">发送方式</label>
+      <select id="sendKeySetting" class="settings-select">
+        <option value="enter">Enter 发送，Shift + Enter 换行</option>
+        <option value="ctrl">Ctrl / ⌘ + Enter 发送，Enter 换行</option>
+      </select>
+    </div>
+    <div class="settings-field">
       <label class="settings-label" for="accessTokenSetting">访问口令</label>
       <input type="password" id="accessTokenSetting" class="settings-input" placeholder="留空则不发送校验头" autocomplete="off">
       <div class="settings-hint">仅当服务端配置了 ACCESS_PASSWORD 时才需要填写，需与之一致。口令只保存在本机浏览器，不会上传。</div>
+    </div>
+    <div class="settings-field">
+      <div class="settings-label">对话数据</div>
+      <div class="settings-btn-row">
+        <button type="button" id="exportCurrentBtn" class="btn">导出当前对话 (.md)</button>
+        <button type="button" id="exportAllBtn" class="btn">导出全部 (.json)</button>
+        <button type="button" id="clearAllSessionsBtn" class="btn danger">清空本地对话</button>
+      </div>
+      <div class="settings-hint">对话记录只保存在本机浏览器，不会上传；更换设备前可先导出备份。</div>
     </div>
     <div class="settings-actions">
       <button id="closeSettingsBtn" class="settings-btn">保存并关闭</button>
@@ -131,9 +155,21 @@ export default `</head>
 </div>
 
 <div class="settings-modal-overlay" id="kbModal">
-  <div class="settings-box" role="dialog" aria-modal="true" aria-labelledby="kbTitle" tabindex="-1" style="max-width:560px;display:flex;flex-direction:column;">
+  <div class="settings-box" role="dialog" aria-modal="true" aria-labelledby="kbTitle" tabindex="-1" style="max-width:600px;display:flex;flex-direction:column;">
     <h3 id="kbTitle">知识库 <span style="font-size:12px;font-weight:400;color:var(--muted);">只读</span></h3>
-    <div id="kbListBox" style="flex:1;overflow-y:auto;font-size:13px;line-height:1.6;min-height:110px;padding-right:4px;">正在读取知识库…</div>
+    <div id="kbListView" style="display:flex;flex-direction:column;min-height:0;flex:1;">
+      <div class="kb-search-wrap">
+        <input type="search" id="kbSearchInput" class="settings-input kb-search-input" placeholder="按标题或标签筛选文档…" aria-label="筛选知识库文档" autocomplete="off" spellcheck="false">
+      </div>
+      <div id="kbListBox" style="flex:1;overflow-y:auto;font-size:13px;line-height:1.6;min-height:110px;padding-right:4px;">正在读取知识库…</div>
+    </div>
+    <div id="kbPreviewView" style="display:none;flex-direction:column;min-height:0;flex:1;">
+      <div class="kb-preview-head">
+        <button type="button" id="kbPreviewBack" class="btn">← 返回列表</button>
+        <div class="kb-preview-meta" id="kbPreviewMeta"></div>
+      </div>
+      <div id="kbPreviewBody" class="markdown-body kb-preview-body"></div>
+    </div>
     <div class="settings-actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;">
       <button type="button" id="kbRefreshBtn" class="btn">🔄 刷新</button>
       <button type="button" id="kbCloseBtn" class="settings-btn" style="width:auto;padding:10px 20px;">关闭</button>
@@ -154,7 +190,13 @@ export default `</head>
       </button>
     </div>
     <div class="session-label">最近对话</div>
+    <div class="session-search-wrap">
+      <svg class="session-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.65" y2="16.65"></line></svg>
+      <input type="search" id="sessionSearch" class="session-search" placeholder="搜索对话内容…" aria-label="搜索历史对话" autocomplete="off" spellcheck="false">
+      <button type="button" id="sessionSearchClear" class="session-search-clear" title="清除搜索" aria-label="清除搜索" hidden>×</button>
+    </div>
     <nav class="session-list" id="sessionList" aria-label="历史对话"></nav>
+    <div class="session-empty" id="sessionEmpty" hidden>没有匹配的对话</div>
     <div class="sidebar-footer">
       <div class="side-tools">
         <button class="theme-toggle" id="settingsToggle" title="系统设置">

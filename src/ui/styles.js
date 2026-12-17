@@ -168,12 +168,61 @@ export default `  <style>
     .new-chat-btn:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
     .session-label { padding: 2px 22px 10px; color: var(--muted); font-size: 11.5px; letter-spacing: .4px; }
 
+    /* ---------------- 会话搜索 ---------------- */
+    .session-search-wrap {
+      position: relative;
+      margin: 0 12px 8px;
+      display: flex; align-items: center;
+    }
+    .session-search-icon {
+      position: absolute; left: 10px;
+      color: var(--muted); pointer-events: none;
+    }
+    .session-search {
+      width: 100%;
+      padding: 8px 30px 8px 30px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel);
+      color: var(--text);
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color .12s ease, box-shadow .12s ease;
+    }
+    .session-search::placeholder { color: var(--muted); }
+    .session-search:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .session-search::-webkit-search-cancel-button { display: none; }
+    .session-search-clear {
+      position: absolute; right: 6px;
+      width: 20px; height: 20px;
+      display: grid; place-items: center;
+      border: 0; border-radius: 50%;
+      background: var(--hover); color: var(--text-2);
+      font-size: 13px; line-height: 1;
+      cursor: pointer;
+      transition: background .12s ease, color .12s ease;
+    }
+    .session-search-clear[hidden] { display: none; }
+    .session-search-clear:hover { background: var(--border-strong); color: var(--text); }
+    .session-empty {
+      padding: 18px 16px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .session-empty[hidden] { display: none; }
+
     .session-list {
       flex: 1;
       overflow-y: auto;
       padding: 4px 8px 8px;
       min-height: 0;
     }
+    /* 搜索无结果时列表为空：收起空白占位，让「没有匹配的对话」紧跟在搜索框下方 */
+    .session-list:empty { flex: 0 0 auto; padding: 0; }
 
     .session-item {
       position: relative;
@@ -217,6 +266,29 @@ export default `  <style>
     }
     .session-item:hover .delete-btn { opacity: 1; }
     .delete-btn:hover { background: rgba(220, 38, 38, .14); color: var(--danger); }
+
+    .rename-btn {
+      border: 0; background: transparent; cursor: pointer;
+      color: var(--muted);
+      display: grid; place-items: center;
+      padding: 3px; border-radius: 6px;
+      opacity: 0;
+      transition: opacity .12s ease, background .12s ease, color .12s ease;
+    }
+    .session-item:hover .rename-btn { opacity: 1; }
+    .rename-btn:hover { background: var(--accent-soft); color: var(--accent); }
+    .session-item:focus-within .rename-btn { opacity: 1; }
+    .session-rename-input {
+      flex: 1; min-width: 0;
+      padding: 3px 7px;
+      border: 1px solid var(--accent);
+      border-radius: 7px;
+      background: var(--panel);
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
 
     .sidebar-footer {
       border-top: 1px solid var(--border);
@@ -917,6 +989,40 @@ export default `  <style>
     .kb-doc-meta { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
     .kb-doc-tags { font-size: 11.5px; color: var(--accent); margin-top: 4px; }
     .kb-list-heading { font-size: 12px; font-weight: 550; color: var(--muted); margin-bottom: 4px; }
+    .kb-search-wrap { margin-bottom: 8px; flex-shrink: 0; }
+    .kb-search-input { font-size: 13px; padding: 7px 10px; }
+    .kb-doc.clickable {
+      cursor: pointer;
+      border-radius: 10px;
+      padding: 12px 10px;
+      margin: 0 -10px;
+      transition: background .12s ease;
+    }
+    .kb-doc.clickable:hover { background: var(--hover); }
+    .kb-doc.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .kb-preview-head {
+      display: flex; align-items: center; gap: 10px;
+      margin-bottom: 10px; flex-wrap: wrap; flex-shrink: 0;
+    }
+    .kb-preview-meta {
+      flex: 1; min-width: 0;
+      font-size: 12px; color: var(--muted);
+      line-height: 1.5; overflow-wrap: anywhere;
+    }
+    .kb-preview-body {
+      flex: 1; min-height: 0;
+      overflow-y: auto;
+      font-size: 13.5px; line-height: 1.72;
+      padding-right: 4px;
+      overscroll-behavior: contain;
+    }
+    .kb-preview-truncated {
+      margin-top: 14px; padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--warn-bg); color: var(--warn-text);
+      border: 1px solid var(--warn-border);
+      font-size: 12px; line-height: 1.6;
+    }
 
     .settings-field { margin-bottom: 18px; }
     .settings-field:last-of-type { margin-bottom: 0; }
@@ -945,6 +1051,8 @@ export default `  <style>
       font-size: 12px; color: var(--muted);
       margin-top: 8px; line-height: 1.55;
     }
+    .settings-btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .settings-btn-row .btn { flex: 1 1 auto; font-size: 12.5px; padding: 8px 10px; }
 
     .settings-actions { display: flex; justify-content: flex-end; margin-top: 24px; }
     .settings-btn {
@@ -1038,6 +1146,7 @@ export default `  <style>
       .settings-modal-overlay, .modal-mask { padding: 16px; }
       .settings-box { padding: 22px; max-height: calc(100dvh - 32px); }
       .settings-input, .settings-select { font-size: 16px; }
+      .session-search, .kb-search-input, .session-rename-input { font-size: 16px; }
     }
     @media (max-width: 420px) {
       .suggestion-chip { align-items: flex-start; gap: 8px; }
@@ -1058,7 +1167,7 @@ export default `  <style>
       .empty-state .welcome-capabilities { margin-top: 12px; }
     }
     @media (hover: none) {
-      .msg-actions, .delete-btn { opacity: 1; }
+      .msg-actions, .delete-btn, .rename-btn { opacity: 1; }
     }
     @media (prefers-reduced-motion: reduce) {
       .messages-container { scroll-behavior: auto; }

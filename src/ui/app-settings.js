@@ -16,6 +16,120 @@ export default `  const settingsModal = document.getElementById('settingsModal')
     accessTokenSetting.value = accessToken;
   }
 
+  // 外观主题与发送方式设置（与左下角主题按钮 / 输入框快捷键共用同一份状态）
+  const themeSetting = document.getElementById('themeSetting');
+  if (themeSetting) {
+    themeSetting.value = currentTheme;
+    themeSetting.addEventListener('change', () => { setThemeMode(themeSetting.value); });
+  }
+  const sendKeySetting = document.getElementById('sendKeySetting');
+  if (sendKeySetting) {
+    sendKeySetting.value = sendKeyMode;
+    sendKeySetting.addEventListener('change', () => {
+      sendKeyMode = sendKeySetting.value === 'ctrl' ? 'ctrl' : 'enter';
+      try { localStorage.setItem(SEND_KEY_KEY, sendKeyMode); } catch (e) {}
+    });
+  }
+
+  // ===== 对话数据：导出当前 / 导出全部 / 清空本地 =====
+  function settingsPad2(n) { return String(n).padStart(2, '0'); }
+  function settingsFmtDateTime(ts) {
+    const d = new Date(ts || Date.now());
+    return d.getFullYear() + '-' + settingsPad2(d.getMonth() + 1) + '-' + settingsPad2(d.getDate())
+      + ' ' + settingsPad2(d.getHours()) + ':' + settingsPad2(d.getMinutes());
+  }
+  function settingsFileStamp(ts) {
+    const d = new Date(ts || Date.now());
+    return '' + d.getFullYear() + settingsPad2(d.getMonth() + 1) + settingsPad2(d.getDate());
+  }
+  function settingsSafeFileName(s) {
+    const bad = '/:*?"<>|';
+    let out = '';
+    const raw = String(s || '').trim();
+    for (let i = 0; i < raw.length && out.length < 40; i++) {
+      const ch = raw[i];
+      if (bad.indexOf(ch) !== -1 || ch.charCodeAt(0) < 32) out += '_';
+      else out += ch;
+    }
+    return out || 'chat';
+  }
+  function buildSessionMarkdown(session) {
+    const lines = [];
+    lines.push('# ' + (session.title || '对话记录'));
+    lines.push('');
+    lines.push('> 导出时间：' + settingsFmtDateTime(Date.now()));
+    if (session.model) lines.push('> 模型：' + session.model);
+    lines.push('');
+    (session.messages || []).forEach(function (m) {
+      const who = m.role === 'assistant' ? 'AI' : '我';
+      lines.push('## ' + who + (m.t ? ' · ' + settingsFmtDateTime(m.t) : ''));
+      lines.push('');
+      if (m.personaTrace) lines.push('> ' + m.personaTrace);
+      lines.push(String(m.content || ''));
+      lines.push('');
+    });
+    return lines.join('\\n');
+  }
+  function downloadTextFile(filename, text, mime) {
+    try {
+      const blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+    } catch (e) {
+      showAlert('导出失败：' + (e && e.message ? e.message : String(e)));
+    }
+  }
+  const exportCurrentBtn = document.getElementById('exportCurrentBtn');
+  if (exportCurrentBtn) {
+    exportCurrentBtn.addEventListener('click', function () {
+      const s = sessions.find(function (x) { return x.id === currentSessionId; });
+      if (!s || !s.messages || !s.messages.length) {
+        showAlert('当前对话还没有消息，暂时没有可导出的内容。');
+        return;
+      }
+      downloadTextFile(settingsSafeFileName(s.title) + '.md', buildSessionMarkdown(s), 'text/markdown;charset=utf-8');
+    });
+  }
+  const exportAllBtn = document.getElementById('exportAllBtn');
+  if (exportAllBtn) {
+    exportAllBtn.addEventListener('click', function () {
+      if (!sessions.length) {
+        showAlert('本机还没有保存任何对话。');
+        return;
+      }
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        count: sessions.length,
+        sessions: sessions,
+      };
+      downloadTextFile('cloudflare-chat-sessions-' + settingsFileStamp() + '.json', JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+    });
+  }
+  const clearAllSessionsBtn = document.getElementById('clearAllSessionsBtn');
+  if (clearAllSessionsBtn) {
+    clearAllSessionsBtn.addEventListener('click', async function () {
+      const ok = await openDialog({
+        title: '清空本地对话',
+        message: '确认清空本机浏览器里保存的全部对话记录吗？此操作不可恢复，建议先导出备份。',
+        danger: true,
+        okText: '清空'
+      });
+      if (!ok) return;
+      abortActiveStream();
+      stopSpeaking();
+      sessions = [];
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      createNewSession();
+      showAlert('已清空本机保存的对话记录。');
+    });
+  }
+
   function openSettings() {
     settingsModal.style.display = 'flex';
     manageModalFocus(settingsModal, () => closeSettingsBtn.click());

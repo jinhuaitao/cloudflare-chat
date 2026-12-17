@@ -20,6 +20,12 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
     localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch (e) {}
   let currentSessionId = null;
+  // 侧栏会话搜索关键词（按标题与消息正文过滤，纯本地过滤不请求服务端）
+  let sessionQuery = '';
+
+  // 发送方式：enter = Enter 发送 / Shift+Enter 换行；ctrl = Ctrl(⌘)+Enter 发送 / Enter 换行
+  const SEND_KEY_KEY = 'cfchat_send_key';
+  let sendKeyMode = localStorage.getItem(SEND_KEY_KEY) === 'ctrl' ? 'ctrl' : 'enter';
 
   // v6.9.5：切换 / 新建 / 删除当前会话前若正在流式输出，先主动中止旧流，防止跨会话串写
   function abortActiveStream() {
@@ -50,26 +56,63 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
   
   const themeToggle = document.getElementById('themeToggle');
   const themeIcon = document.getElementById('themeIcon');
-  let currentTheme = localStorage.getItem('theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  // 主题三态：auto（跟随系统）/ light / dark。旧版本只存 light|dark，读取时原样兼容。
+  const THEME_KEY = 'theme';
+  const THEME_ORDER = ['auto', 'light', 'dark'];
+  const THEME_ICONS = {
+    light: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>',
+    dark: '<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>',
+    auto: '<rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line>'
+  };
+  const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+  function normalizeThemeMode(v) {
+    return (v === 'light' || v === 'dark' || v === 'auto') ? v : 'auto';
+  }
+  function resolveThemeMode(mode) {
+    return mode === 'auto' ? (themeMedia.matches ? 'dark' : 'light') : mode;
+  }
+  function themeModeLabel(mode) {
+    return mode === 'auto' ? '跟随系统' : (mode === 'dark' ? '深色' : '浅色');
+  }
+  let currentTheme = normalizeThemeMode(localStorage.getItem(THEME_KEY));
   applyTheme(currentTheme);
 
   themeToggle.addEventListener('click', () => {
-    currentTheme = currentTheme === 'light' ? 'dark' : 'light';
-    localStorage.setItem('theme', currentTheme);
-    applyTheme(currentTheme);
+    const next = THEME_ORDER[(THEME_ORDER.indexOf(currentTheme) + 1) % THEME_ORDER.length];
+    setThemeMode(next);
   });
 
-  function applyTheme(theme) {
+  function setThemeMode(mode) {
+    currentTheme = normalizeThemeMode(mode);
+    try { localStorage.setItem(THEME_KEY, currentTheme); } catch (e) {}
+    applyTheme(currentTheme);
+  }
+
+  function applyTheme(mode) {
     // v6.9.0：切换主题时短暂开启全局色彩过渡，深浅色切换更顺滑
+    const resolved = resolveThemeMode(mode);
     document.body.classList.add('theme-anim');
-    if (theme === 'dark') {
+    if (resolved === 'dark') {
       document.body.setAttribute('data-theme', 'dark');
-      themeIcon.innerHTML = '<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>';
     } else {
       document.body.removeAttribute('data-theme');
-      themeIcon.innerHTML = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>';
     }
+    if (themeIcon) themeIcon.innerHTML = THEME_ICONS[mode] || THEME_ICONS.auto;
+    const label = themeModeLabel(mode);
+    if (themeToggle) {
+      themeToggle.title = '主题：' + label + '（点击切换）';
+      themeToggle.setAttribute('aria-label', '主题：' + label + '，点击切换');
+    }
+    const themeSettingEl = document.getElementById('themeSetting');
+    if (themeSettingEl && themeSettingEl.value !== mode) themeSettingEl.value = mode;
     setTimeout(function () { document.body.classList.remove('theme-anim'); }, 400);
+  }
+
+  // 跟随系统时，系统深浅色变化立即生效（不需要刷新页面）
+  if (themeMedia && themeMedia.addEventListener) {
+    themeMedia.addEventListener('change', function () {
+      if (currentTheme === 'auto') applyTheme('auto');
+    });
   }
 
   function updateSendButton() {
@@ -116,11 +159,58 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
   sidebarOverlay.addEventListener('click', () => setSidebarOpen(false));
   window.matchMedia('(max-width: 768px)').addEventListener('change', () => setSidebarOpen(false));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && sidebar.classList.contains('open') && !document.querySelector('.settings-modal-overlay.active, .modal-mask')) {
-      setSidebarOpen(false);
-      menuToggle.focus();
+    const modalOpen = !!document.querySelector('.settings-modal-overlay.active, .modal-mask');
+    if (e.key === 'Escape') {
+      if (!modalOpen && sidebar.classList.contains('open')) {
+        setSidebarOpen(false);
+        menuToggle.focus();
+        return;
+      }
+      // 生成中且没有弹窗时，Esc 直接中止本轮生成（与点击停止按钮等价）
+      if (!modalOpen && isCurrentlyStreaming && currentAbortController) {
+        try { currentAbortController.abort(); } catch (err) {}
+      }
+    }
+    // Ctrl / ⌘ + K：聚焦侧栏搜索框（移动端先展开侧栏）
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K') && !modalOpen) {
+      e.preventDefault();
+      if (window.innerWidth <= 768) setSidebarOpen(true);
+      if (sessionSearchInput) {
+        sessionSearchInput.focus();
+        try { sessionSearchInput.select(); } catch (err) {}
+      }
     }
   });
+
+  // ===== 侧栏会话搜索：按标题与消息内容实时过滤 =====
+  const sessionSearchInput = document.getElementById('sessionSearch');
+  const sessionSearchClear = document.getElementById('sessionSearchClear');
+  function setSessionQuery(q) {
+    sessionQuery = String(q || '');
+    if (sessionSearchInput && sessionSearchInput.value !== sessionQuery) sessionSearchInput.value = sessionQuery;
+    if (sessionSearchClear) sessionSearchClear.hidden = !sessionQuery;
+    renderSessionList();
+  }
+  if (sessionSearchInput) {
+    sessionSearchInput.addEventListener('input', function () {
+      sessionQuery = this.value || '';
+      if (sessionSearchClear) sessionSearchClear.hidden = !sessionQuery;
+      renderSessionList();
+    });
+    sessionSearchInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && sessionQuery) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSessionQuery('');
+      }
+    });
+  }
+  if (sessionSearchClear) {
+    sessionSearchClear.addEventListener('click', function () {
+      setSessionQuery('');
+      if (sessionSearchInput) sessionSearchInput.focus();
+    });
+  }
 
   // ===== v6.9.0 交互增强 =====
   // 智能滚动：记录用户是否停在底部附近。向上翻历史时流式输出不再拽走滚动位置，
@@ -160,6 +250,12 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
 
   function createNewSession() {
     abortActiveStream();
+    // 新建对话时清空搜索过滤，避免新会话被当前关键词藏起来
+    if (sessionQuery) {
+      sessionQuery = '';
+      if (sessionSearchInput) sessionSearchInput.value = '';
+      if (sessionSearchClear) sessionSearchClear.hidden = true;
+    }
     // v6.8.9：加随机后缀保证会话 id 不可预测（历史遗留：曾用纯时间戳 id）
     const newId = 'session_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
     const savedDefaultModel = localStorage.getItem('default_model');

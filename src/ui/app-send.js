@@ -23,8 +23,9 @@ export default `  async function sendMessage() {
     if (scrollBottomBtn) scrollBottomBtn.classList.remove('show');
 
     const userT = Date.now();
-    appendMessageDOM('user', text, null, false, userT);
+    const userBubble = appendMessageDOM('user', text, null, false, userT);
     reqSession.messages.push({ role: 'user', content: text, t: userT });
+    if (userBubble) userBubble.__msgIndex = reqSession.messages.length - 1;
     saveSessions();
     syncRegenButtons();   // 上一轮的 AI 回复不再是最后一条，收起它的「重新生成」
 
@@ -552,12 +553,15 @@ export default `  async function sendMessage() {
 
   userInput.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault(); 
-      if (sendBtn.classList.contains('active') && !isCurrentlyStreaming) { 
-        sendMessage(); 
-      }
-    } 
+    if (e.key !== 'Enter') return;
+    // 发送方式可配置：默认 Enter 发送 / Shift+Enter 换行（与旧版一致，带 Ctrl/⌘ 也发送）；
+    // 切到 ctrl 模式后只有 Ctrl(⌘)+Enter 发送，Enter 换行
+    const wantSend = sendKeyMode === 'ctrl'
+      ? (e.ctrlKey || e.metaKey)
+      : !e.shiftKey;
+    if (!wantSend) return;
+    e.preventDefault();
+    if (!isCurrentlyStreaming) sendMessage();
   });
   
 `;

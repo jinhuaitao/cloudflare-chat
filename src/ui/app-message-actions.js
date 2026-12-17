@@ -40,6 +40,19 @@ export default `  // 给消息挂上操作按钮：朗读（仅 AI）/ 复制（
       actions.appendChild(sp);
     }
 
+    // 编辑并重发：只给用户自己的消息（点击后把原文载回输入框，并截断这条之后的内容）
+    if (isUser && !actions.querySelector('[data-action="edit-msg"]')) {
+      const ed = document.createElement('button');
+      ed.className = 'icon-btn';
+      ed.type = 'button';
+      ed.title = '编辑并重发';
+      ed.setAttribute('aria-label', '编辑并重发');
+      ed.dataset.action = 'edit-msg';
+      ed.innerHTML = EDIT_ICON;
+      ed.addEventListener('click', () => editUserMessage(bubble));
+      actions.appendChild(ed);
+    }
+
     // 复制：复制原始 Markdown（拿不到就退回渲染后的纯文本）
     if (!actions.querySelector('[data-action="copy-msg"]')) {
       const cp = document.createElement('button');
@@ -91,6 +104,27 @@ export default `  // 给消息挂上操作按钮：朗读（仅 AI）/ 复制（
         btn.remove();
       }
     });
+  }
+
+  // 编辑并重发：把这条用户消息载回输入框，并截断它及其之后的对话。
+  // 与「重新生成」同一套语义（都是明确要从这里重来），用户改完再按发送即可。
+  function editUserMessage(bubble) {
+    if (isCurrentlyStreaming) return;
+    const s = sessions.find((x) => x.id === currentSessionId);
+    if (!s || !s.messages.length) return;
+    const idx = bubble && bubble.__msgIndex;
+    if (typeof idx !== 'number' || idx < 0 || idx >= s.messages.length) return;
+    const msg = s.messages[idx];
+    if (!msg || msg.role !== 'user') return;
+    const text = String(msg.content || '');
+    s.messages.splice(idx);
+    saveSessions();
+    stopSpeaking();
+    renderMessages();
+    userInput.value = text;
+    userInput.dispatchEvent(new Event('input'));
+    userInput.focus();
+    try { userInput.setSelectionRange(text.length, text.length); } catch (e) {}
   }
 
   // 重新生成最后一轮：丢掉末尾的用户提问与其后的回复，用同样的提问重跑一次

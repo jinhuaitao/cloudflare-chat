@@ -3,9 +3,9 @@ export default `<script>
   let isCurrentlyStreaming = false;
   let currentAbortController = null; 
 
-  const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
-  const ESCAPE_REG = /[&<>]/g;
-  const escapeHtml = str => str.replace(ESCAPE_REG, m => ESCAPE_MAP[m]);
+  const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const ESCAPE_REG = /[&<>"']/g;
+  const escapeHtml = str => String(str == null ? '' : str).replace(ESCAPE_REG, m => ESCAPE_MAP[m]);
 
   // AI 输出统一走 safeHtml：先 Markdown 渲染，再做 XSS 清洗。
   // DOMPurify 经 CDN 加载；若加载失败则降级为"解析后取纯文本"，保证永远安全。
@@ -30,14 +30,18 @@ export default `<script>
   if (window.marked && window.marked.Renderer) {
     const renderer = new marked.Renderer();
     renderer.code = function(code, language) {
-      const displayLang = language || 'text';
+      const rawLang = String(language || '').trim();
+      const displayLang = escapeHtml(rawLang || 'text');
+      // 语言名来自模型输出的代码围栏信息串，进入 class 属性前先过滤成安全字符，
+      // 避免畸形围栏把 HTML 结构撑坏（即使后面还有 DOMPurify 兜底）
+      const safeLang = rawLang.replace(/[^a-zA-Z0-9_+#.-]/g, '');
       const escapedCode = escapeHtml(code);
 
       let highlightedCode = escapedCode;
       // hljs 同为 CDN 依赖，缺失时直接展示转义后的纯文本代码
-      if (window.hljs && !isCurrentlyStreaming && language && hljs.getLanguage(language)) {
+      if (window.hljs && !isCurrentlyStreaming && safeLang && hljs.getLanguage(safeLang)) {
         try {
-          highlightedCode = hljs.highlight(code, { language }).value;
+          highlightedCode = hljs.highlight(code, { language: safeLang }).value;
         } catch (e) {}
       } else if (window.hljs && !isCurrentlyStreaming) {
         try {
@@ -54,11 +58,31 @@ export default `<script>
                    '<span>复制代码</span>' +
                  '</button>' +
                '</div>' +
-               '<pre><code class="hljs ' + (language || '') + '">' + highlightedCode + '</code></pre>' +
+               '<pre><code class="hljs ' + safeLang + '">' + highlightedCode + '</code></pre>' +
              '</div>';
     };
 
     marked.setOptions({ breaks: true, renderer: renderer });
+  }
+
+  // 外部链接一律新标签页打开：点回答里的链接不会把当前对话页面整页跳走。
+  // 放在 DOMPurify 钩子里做，链接 URL 仍由 marked 转义 + DOMPurify 协议校验。
+  if (window.DOMPurify && window.DOMPurify.addHook) {
+    try {
+      window.DOMPurify.addHook('afterSanitizeAttributes', function(node) {
+        if (node && node.tagName === 'A' && node.getAttribute('href')) {
+          const href = String(node.getAttribute('href') || '');
+          if (/^https?:/i.test(href) || /^mailto:/i.test(href)) {
+            node.setAttribute('target', '_blank');
+            node.setAttribute('rel', 'noopener noreferrer');
+          }
+        }
+        if (node && node.tagName === 'IMG') {
+          node.setAttribute('loading', 'lazy');
+          node.setAttribute('referrerpolicy', 'no-referrer');
+        }
+      });
+    } catch (e) {}
   }
 
   // v6.9.5：复用 copyText，兼容非安全上下文并提供异常保护

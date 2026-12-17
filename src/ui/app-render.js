@@ -1,9 +1,62 @@
 // 会话列表与消息渲染（_worker.js 原第 4055-4139 行，内嵌页面分片；只允许字符串导出）
-export default `  function renderSessionList() {
+export default `  function sessionMatchesQuery(session, q) {
+    const needle = q.toLowerCase();
+    if (String(session.title || '').toLowerCase().indexOf(needle) !== -1) return true;
+    const msgs = session.messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const c = msgs[i] && msgs[i].content;
+      if (c && String(c).toLowerCase().indexOf(needle) !== -1) return true;
+    }
+    return false;
+  }
+
+  // 会话重命名：把标题按钮原地换成输入框，Enter/失焦保存，Esc 取消
+  let sessionRenaming = false;
+  function startRenameSession(id, item, titleBtn) {
+    if (sessionRenaming) return;
+    const session = sessions.find(s => s.id === id);
+    if (!session) return;
+    sessionRenaming = true;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'session-rename-input';
+    input.value = session.title || '';
+    input.maxLength = 60;
+    input.setAttribute('aria-label', '重命名对话');
+    let done = false;
+    function finish(commit) {
+      if (done) return;
+      done = true;
+      sessionRenaming = false;
+      if (commit) {
+        const next = input.value.trim().slice(0, 60);
+        if (next && next !== session.title) {
+          session.title = next;
+          saveSessions();
+        }
+      }
+      renderSessionList();
+    }
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+    });
+    input.addEventListener('blur', () => finish(true));
+    input.addEventListener('click', (e) => e.stopPropagation());
+    item.replaceChild(input, titleBtn);
+    input.focus();
+    input.select();
+  }
+
+  function renderSessionList() {
     sessionListDiv.replaceChildren();
+    const q = String(sessionQuery || '').trim();
+    const list = q ? sessions.filter(s => sessionMatchesQuery(s, q)) : sessions;
+    const emptyEl = document.getElementById('sessionEmpty');
+    if (emptyEl) emptyEl.hidden = !(q && list.length === 0);
     const fragment = document.createDocumentFragment();
 
-    sessions.forEach(session => {
+    list.forEach(session => {
       const item = document.createElement('div');
       item.className = 'session-item ' + (session.id === currentSessionId ? 'active' : '');
       const titleSpan = document.createElement('button');
@@ -13,7 +66,15 @@ export default `  function renderSessionList() {
       titleSpan.title = session.title;
       if (session.id === currentSessionId) titleSpan.setAttribute('aria-current', 'true');
       titleSpan.onclick = () => switchSession(session.id);
-      
+
+      const renameBtn = document.createElement('button');
+      renameBtn.className = 'rename-btn';
+      renameBtn.type = 'button';
+      renameBtn.title = '重命名对话：' + session.title;
+      renameBtn.setAttribute('aria-label', renameBtn.title);
+      renameBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
+      renameBtn.onclick = (e) => { e.stopPropagation(); startRenameSession(session.id, item, titleSpan); };
+
       const delBtn = document.createElement('button'); 
       delBtn.className = 'delete-btn';
       delBtn.type = 'button';
@@ -23,6 +84,7 @@ export default `  function renderSessionList() {
       delBtn.onclick = (e) => deleteSession(e, session.id);
       
       item.appendChild(titleSpan); 
+      item.appendChild(renameBtn);
       item.appendChild(delBtn); 
       fragment.appendChild(item);
     });
@@ -39,9 +101,9 @@ export default `  function renderSessionList() {
       emptyState.style.display = 'flex';
     } else { 
       emptyState.style.display = 'none'; 
-      currentSession.messages.forEach(msg => {
+      currentSession.messages.forEach((msg, idx) => {
         const uiRole = msg.role === 'assistant' ? 'ai' : msg.role;
-        appendMessageDOM(uiRole, msg.content, null, false, msg.t, msg.personaTrace, msg.personaDetail);
+        appendMessageDOM(uiRole, msg.content, null, false, msg.t, msg.personaTrace, msg.personaDetail, idx);
       }); 
       syncRegenButtons();
     }
@@ -159,7 +221,7 @@ export default `  function renderSessionList() {
     return wrap;
   }
 
-  function appendMessageDOM(role, content, msgId = null, isError = false, time = null, personaTrace = '', personaDetail = null) {
+  function appendMessageDOM(role, content, msgId = null, isError = false, time = null, personaTrace = '', personaDetail = null, msgIndex = null) {
     let row = msgId ? document.getElementById('row_' + msgId) : null;
     let bubble = msgId ? document.getElementById(msgId) : null;
 
@@ -179,6 +241,8 @@ export default `  function renderSessionList() {
 
     // v6.9.0：时间戳（旧会话数据没有 t 字段则为 null，不显示）
     bubble.__time = time || null;
+    // 记录该气泡在会话消息数组中的下标，供「编辑并重发」精确定位
+    if (typeof msgIndex === 'number') bubble.__msgIndex = msgIndex;
 
     if (role === 'ai') {
       if (msgId) {

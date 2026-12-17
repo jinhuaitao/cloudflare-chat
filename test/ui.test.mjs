@@ -196,3 +196,49 @@ test('app-kb.js 需要的 DOM 节点与接口都已接线', () => {
   assert.ok(HTML_CONTENT.includes('/api/kb/list'), '知识库面板脚本未被拼入页面');
   assert.ok(HTML_CONTENT.includes('kbLoadList'), '知识库面板脚本未被拼入页面');
 });
+
+test('v7.48.0：会话搜索 / 重命名 / 导出 / 清空接线完整', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  for (const id of ['sessionSearch', 'sessionSearchClear', 'sessionEmpty', 'exportCurrentBtn', 'exportAllBtn', 'clearAllSessionsBtn', 'themeSetting', 'sendKeySetting']) {
+    assert.ok(HTML_CONTENT.includes('id="' + id + '"'), '缺少 DOM 节点 #' + id);
+  }
+  assert.ok(inline.includes('function sessionMatchesQuery'), '缺少会话搜索过滤函数');
+  assert.ok(inline.includes('function startRenameSession'), '缺少会话重命名逻辑');
+  assert.ok(inline.includes('function buildSessionMarkdown'), '缺少 Markdown 导出构建');
+  assert.ok(inline.includes('function downloadTextFile'), '缺少文件下载封装');
+  assert.ok(inline.includes('cloudflare-chat-sessions-'), '缺少全部会话 JSON 导出');
+  assert.ok(inline.includes('localStorage.removeItem(STORAGE_KEY)'), '清空本地对话未清理存储');
+  assert.ok(HTML_CONTENT.includes('.session-search {'), '缺少会话搜索样式');
+  assert.ok(HTML_CONTENT.includes('.session-rename-input'), '缺少重命名输入框样式');
+});
+
+test('v7.48.0：消息编辑重发、发送方式、主题三态与 Esc 中止已接线', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.ok(inline.includes('function editUserMessage'), '缺少编辑并重发函数');
+  assert.ok(inline.includes('bubble.__msgIndex'), '消息气泡未记录下标');
+  assert.ok(inline.includes('userBubble.__msgIndex'), '新发送的用户消息未记录下标');
+  assert.ok(inline.includes('edit-msg'), '缺少编辑按钮');
+  assert.ok(inline.includes('EDIT_ICON'), '缺少编辑图标');
+  assert.ok(inline.includes("sendKeyMode === 'ctrl'"), '缺少发送方式分支');
+  assert.ok(inline.includes('THEME_ORDER'), '缺少主题三态循环');
+  assert.ok(inline.includes('resolveThemeMode'), '缺少跟随系统解析');
+  assert.ok(inline.includes("currentAbortController.abort()"), '缺少 Esc 中止生成');
+  assert.ok(inline.includes("e.key === 'k' || e.key === 'K'"), '缺少 Ctrl/Cmd+K 搜索快捷键');
+});
+
+test('v7.48.0：知识库筛选与正文预览、Markdown 链接安全已接线', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  for (const id of ['kbSearchInput', 'kbListView', 'kbPreviewView', 'kbPreviewBack', 'kbPreviewMeta', 'kbPreviewBody']) {
+    assert.ok(HTML_CONTENT.includes('id="' + id + '"'), '缺少 DOM 节点 #' + id);
+  }
+  assert.ok(inline.includes('/api/kb/doc?title='), '知识库预览未调用正文接口');
+  assert.ok(inline.includes('function kbOpenPreview'), '缺少正文预览逻辑');
+  assert.ok(inline.includes('safeHtml(data.content'), '预览正文未走 Markdown 安全渲染');
+  assert.ok(inline.includes('data.truncated'), '未处理长文档截断提示');
+  assert.ok(inline.includes('afterSanitizeAttributes'), '缺少 DOMPurify 链接安全钩子');
+  assert.ok(inline.includes("node.setAttribute('target', '_blank')"), '外部链接未新标签打开');
+  assert.ok(inline.includes('noopener noreferrer'), '外部链接缺少 rel 保护');
+  assert.ok(inline.includes("rawLang.replace("), '代码块语言名未做安全过滤');
+  assert.ok(HTML_CONTENT.includes('.kb-preview-body'), '缺少正文预览样式');
+  assert.ok(HTML_CONTENT.includes('.kb-preview-truncated'), '缺少截断提示样式');
+});

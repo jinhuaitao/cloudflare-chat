@@ -5,12 +5,25 @@
 // 一旦模型答错（或压根没存进去），用户无从核对，于是就有了"提示已保存、知识库里却没有"。
 // 这里给一个只读清单：标题 / 大小 / 时间 / 标签，数据来自 GET /api/kb/list，
 // 服务端会顺带核对索引与实际文件，所以它显示的就是 R2 里真实存在的文档。
+// v7.48.0：支持按标题/标签筛选，点击任意文档通过 GET /api/kb/doc 只读预览正文（Markdown 渲染）。
 export default `  // ===== 知识库只读面板（📚） =====
   const kbModal = document.getElementById('kbModal');
   const kbModalToggle = document.getElementById('kbModalToggle');
   const kbCloseBtn = document.getElementById('kbCloseBtn');
   const kbRefreshBtn = document.getElementById('kbRefreshBtn');
   const kbListBox = document.getElementById('kbListBox');
+  const kbListView = document.getElementById('kbListView');
+  const kbPreviewView = document.getElementById('kbPreviewView');
+  const kbPreviewBack = document.getElementById('kbPreviewBack');
+  const kbPreviewMeta = document.getElementById('kbPreviewMeta');
+  const kbPreviewBody = document.getElementById('kbPreviewBody');
+  const kbSearchInput = document.getElementById('kbSearchInput');
+
+  let kbDocs = [];
+  let kbTotalCount = 0;
+  let kbRepaired = 0;
+  let kbQuery = '';
+  let kbPreviewOpen = false;
 
   function kbFmtBytes(b) {
     const n = Number(b) || 0;
@@ -45,7 +58,10 @@ export default `  // ===== 知识库只读面板（📚） =====
 
   function kbRenderRow(doc, idx) {
     const row = document.createElement('div');
-    row.className = 'kb-doc';
+    row.className = 'kb-doc clickable';
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
+    row.title = '点击预览《' + doc.title + '》';
 
     const title = document.createElement('div');
     title.className = 'kb-doc-title';
@@ -67,7 +83,50 @@ export default `  // ===== 知识库只读面板（📚） =====
       tag.textContent = '🏷 ' + doc.tags.join('、');
       row.appendChild(tag);
     }
+    row.addEventListener('click', function () { kbOpenPreview(doc); });
+    row.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        kbOpenPreview(doc);
+      }
+    });
     return row;
+  }
+
+  function kbRenderDocs() {
+    if (!kbListBox) return;
+    kbListBox.innerHTML = '';
+    const q = kbQuery.trim().toLowerCase();
+    let docs = kbDocs;
+    if (q) {
+      docs = kbDocs.filter(function (d) {
+        if (String(d.title || '').toLowerCase().indexOf(q) !== -1) return true;
+        if (String(d.file || '').toLowerCase().indexOf(q) !== -1) return true;
+        if (Array.isArray(d.tags)) {
+          for (let i = 0; i < d.tags.length; i++) {
+            if (String(d.tags[i]).toLowerCase().indexOf(q) !== -1) return true;
+          }
+        }
+        return false;
+      });
+    }
+    if (!docs.length) {
+      kbRenderMsg(q
+        ? '没有匹配「' + kbQuery.trim() + '」的文档，换个更短的关键词试试。'
+        : '知识库当前为空。在 Telegram 或微信 ClawBot 里上传文件（附言「存进知识库」）或发送 /savekb 即可入库，存完点「刷新」即可在这里看到。');
+      return;
+    }
+    const head = document.createElement('div');
+    head.className = 'kb-list-heading';
+    head.textContent = q
+      ? '匹配 ' + docs.length + ' / ' + kbDocs.length + ' 篇'
+      : ('共 ' + kbTotalCount + ' 篇' + (kbDocs.length < kbTotalCount ? '（按更新时间显示最近 ' + kbDocs.length + ' 篇）' : ''));
+    kbListBox.appendChild(head);
+    docs.forEach(function (d, i) { kbListBox.appendChild(kbRenderRow(d, i)); });
+    if (kbRepaired > 0) {
+      kbRenderNote('🔧 索引与实际文件不一致，已按文件自动修复，补回 ' + kbRepaired + ' 篇此前未列出的文档。', '#b45309');
+    }
+    kbRenderNote('💡 网页端只读。点击任意文档可预览正文；需要让 AI 精读或检索时，直接在对话里问「读一下《标题》」。');
   }
 
   async function kbLoadList() {
@@ -86,23 +145,63 @@ export default `  // ===== 知识库只读面板（📚） =====
         kbRenderMsg('⚠️ 服务端未绑定 R2 存储桶，知识库无法持久化。请在 Cloudflare 控制台绑定 R2 后重新部署。');
         return;
       }
-      if (!data.docs || !data.docs.length) {
-        kbRenderMsg('知识库当前为空。在 Telegram 或微信 ClawBot 里上传文件（附言「存进知识库」）或发送 /savekb 即可入库，存完点「刷新」即可在这里看到。');
-        return;
-      }
-      kbListBox.innerHTML = '';
-      const head = document.createElement('div');
-      head.className = 'kb-list-heading';
-      head.textContent = '共 ' + data.count + ' 篇'
-        + (data.docs.length < data.count ? '（按更新时间显示最近 ' + data.docs.length + ' 篇）' : '');
-      kbListBox.appendChild(head);
-      data.docs.forEach(function (d, i) { kbListBox.appendChild(kbRenderRow(d, i)); });
-      if (data.repaired > 0) {
-        kbRenderNote('🔧 索引与实际文件不一致，已按文件自动修复，补回 ' + data.repaired + ' 篇此前未列出的文档。', '#b45309');
-      }
-      kbRenderNote('💡 网页端只读。需要读取正文时直接在对话里问「读一下《标题》」，或到 Telegram / 微信端发送 /readdoc。');
+      kbDocs = Array.isArray(data.docs) ? data.docs : [];
+      kbTotalCount = Number(data.count) || kbDocs.length;
+      kbRepaired = Number(data.repaired) || 0;
+      kbRenderDocs();
     } catch (e) {
       kbRenderMsg('⚠️ 读取知识库失败：' + (e && e.message ? e.message : String(e)));
+    }
+  }
+
+  // ===== 只读预览正文：点击列表里的文档 → GET /api/kb/doc → Markdown 渲染 =====
+  function kbClosePreview() {
+    kbPreviewOpen = false;
+    if (kbPreviewView) kbPreviewView.style.display = 'none';
+    if (kbListView) kbListView.style.display = 'flex';
+    if (kbPreviewBody) kbPreviewBody.innerHTML = '';
+    if (kbPreviewMeta) kbPreviewMeta.textContent = '';
+  }
+
+  async function kbOpenPreview(doc) {
+    if (!kbPreviewView || !kbListView) return;
+    kbPreviewOpen = true;
+    kbListView.style.display = 'none';
+    kbPreviewView.style.display = 'flex';
+    if (kbPreviewMeta) kbPreviewMeta.textContent = '正在读取《' + doc.title + '》…';
+    if (kbPreviewBody) kbPreviewBody.innerHTML = '<p style="color:var(--muted);font-size:13px;">正在加载文档正文…</p>';
+    const headers = {};
+    if (accessToken) headers['X-Access-Token'] = accessToken;
+    try {
+      const res = await fetch('/api/kb/doc?title=' + encodeURIComponent(doc.title), { headers: headers, cache: 'no-store' });
+      const data = await res.json().catch(function () { return {}; });
+      if (!kbPreviewOpen) return;
+      if (!res.ok || !data || data.ok !== true) {
+        if (kbPreviewMeta) kbPreviewMeta.textContent = doc.title;
+        if (kbPreviewBody) kbPreviewBody.textContent = '⚠️ 读取正文失败：' + ((data && data.error) || ('HTTP ' + res.status));
+        return;
+      }
+      if (kbPreviewMeta) {
+        const bits = [data.title || doc.title];
+        if (data.chars) bits.push(data.chars + ' 字符');
+        const day = kbFmtDay(data.updated_at);
+        if (day) bits.push(day);
+        if (data.tags && data.tags.length) bits.push('🏷 ' + data.tags.join('、'));
+        kbPreviewMeta.textContent = bits.join(' · ');
+      }
+      if (kbPreviewBody) {
+        kbPreviewBody.innerHTML = safeHtml(data.content || '（文档正文为空）');
+        if (data.truncated) {
+          const note = document.createElement('div');
+          note.className = 'kb-preview-truncated';
+          note.textContent = '⚠️ 文档较长，以上仅展示前 ' + String(data.content || '').length + ' 字符（全文 ' + data.chars + ' 字符）。完整内容可在对话里让 Agent 读取。';
+          kbPreviewBody.appendChild(note);
+        }
+        kbPreviewBody.scrollTop = 0;
+      }
+    } catch (e) {
+      if (kbPreviewMeta) kbPreviewMeta.textContent = doc.title;
+      if (kbPreviewBody) kbPreviewBody.textContent = '⚠️ 读取正文失败：' + (e && e.message ? e.message : String(e));
     }
   }
 
@@ -110,11 +209,15 @@ export default `  // ===== 知识库只读面板（📚） =====
     if (!kbModal) return;
     kbModal.style.display = 'flex';
     manageModalFocus(kbModal, kbCloseModal);
+    kbClosePreview();
+    kbQuery = '';
+    if (kbSearchInput) kbSearchInput.value = '';
     kbLoadList();
   }
 
   function kbCloseModal() {
     if (!kbModal) return;
+    kbClosePreview();
     kbModal.classList.remove('active');
     manageModalFocus(kbModal);
     setTimeout(function () { if (!kbModal.classList.contains('active')) kbModal.style.display = 'none'; }, 300);
@@ -122,7 +225,18 @@ export default `  // ===== 知识库只读面板（📚） =====
 
   if (kbModalToggle) kbModalToggle.addEventListener('click', kbOpenModal);
   if (kbCloseBtn) kbCloseBtn.addEventListener('click', kbCloseModal);
-  if (kbRefreshBtn) kbRefreshBtn.addEventListener('click', kbLoadList);
+  if (kbRefreshBtn) kbRefreshBtn.addEventListener('click', function () {
+    if (kbPreviewOpen) kbClosePreview();
+    kbLoadList();
+  });
+  if (kbPreviewBack) kbPreviewBack.addEventListener('click', kbClosePreview);
+  if (kbSearchInput) {
+    kbSearchInput.addEventListener('input', function () {
+      kbQuery = this.value || '';
+      if (kbPreviewOpen) kbClosePreview();
+      kbRenderDocs();
+    });
+  }
   if (kbModal) {
     kbModal.addEventListener('click', function (e) { if (e.target === kbModal) kbCloseModal(); });
   }

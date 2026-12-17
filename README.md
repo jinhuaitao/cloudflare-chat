@@ -1,12 +1,12 @@
 <div align="center">
 
-# ⚡ Cloudflare-Chat `v7.47.0`
+# ⚡ Cloudflare-Chat `v7.48.0`
 
 **一个 Worker，跑通 Web / Telegram / 微信三端 AI 对话**
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jinhuaitao/cloudflare-chat)
 ![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js)
-![Tests](https://img.shields.io/badge/tests-602%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-608%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 零依赖 · 流式 SSE · PWA 离线 · R2 持久化 · 单 Worker 全栈
@@ -28,7 +28,7 @@ flowchart LR
 
 | 模块 | 能力 |
 | :--- | :--- |
-| 🌐 **三端** | Web/PWA 流式对话、Telegram 私聊群聊、微信 iLink 官方通道；共用同一 Agent 内核 |
+| 🌐 **三端** | Web/PWA 流式对话（会话搜索 / 重命名 / 导出、消息编辑重发、主题三态、知识库只读预览）、Telegram 私聊群聊、微信 iLink 官方通道；共用同一 Agent 内核 |
 | 🛠️ **Agent** | 搜索 / 抓取 / 百科 / GitHub / arXiv / 计算 / 汇率 / 天气 / 记忆 / 知识库，全部免额外 Key |
 | 🧭 **专家人格** | 研究 / 编程 / 写作 / 分析 / 运维 / 教学 / 产品 / 审查 / 翻译 / 规划 / 设计 / 通用 |
 | 🧠 **三层记忆** | 会话要点 → 长期事实 → 历史归档；单对象 CAS 原子写，冷读只需 1 次 GET |
@@ -69,6 +69,13 @@ flowchart LR
 
 > 🔒 公开部署请设置 `ACCESS_PASSWORD` 与 `WX_ADMIN_SECRET`：微信绑定需管理员密钥、一次绑定加锁、扫码人自动锁定。
 
+## 🖥️ Web 端体验
+
+- **会话管理**：侧栏实时搜索（标题 + 消息正文，`Ctrl/⌘ + K` 聚焦）、会话重命名（内联编辑）、导出当前对话 Markdown / 全部对话 JSON、清空本地对话（二次确认）。
+- **消息操作**：用户消息「编辑并重发」、Esc 中止生成、发送方式可配置（Enter / Ctrl+Enter）。
+- **外观与阅读**：主题三态（跟随系统 / 浅色 / 深色，自动跟随系统切换）、外链新标签打开、代码语言名安全转义、图片懒加载。
+- **知识库只读面板**：按标题/标签筛选，点击文档预览正文（`GET /api/kb/doc`，剥离 frontmatter、长文截断标注，与列表同一口令策略）。
+
 ## ⚙️ 常用变量
 
 | 变量 | 作用 | 默认 |
@@ -96,7 +103,7 @@ flowchart LR
 cp .dev.vars.example .dev.vars   # 本地密钥
 npx wrangler dev                 # http://localhost:8787
 npm run verify                   # 一致性检查 + 全量回归
-npm test  # 602 个用例
+npm test  # 608 个用例
 npm run check                    # 版本号 / 语法 / 演示页 / 用例数
 npm run build:tts-demo           # 重新生成 TTS 演示页
 ```

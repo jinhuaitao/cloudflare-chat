@@ -19,6 +19,14 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.48.0：Web 端体验完善——
+//   1) 会话管理：侧栏实时搜索（标题 + 消息正文，Ctrl/⌘+K 聚焦）、会话重命名（内联编辑）、
+//      导出当前对话 Markdown / 全部对话 JSON、清空本地对话（带确认）；
+//   2) 消息操作：用户消息「编辑并重发」、Esc 中止生成、发送方式可配置（Enter / Ctrl+Enter）；
+//   3) 外观与阅读：主题三态（跟随系统 / 浅色 / 深色，自动跟随系统切换）、Markdown 外链新标签
+//      打开（DOMPurify 钩子）、代码围栏语言名安全转义、图片懒加载；
+//   4) 知识库面板：按标题/标签筛选，点击文档只读预览正文（新增 GET /api/kb/doc，复用正文缓存、
+//      剥离 frontmatter、超长截断标注，与 /api/kb/list 同一口令策略）。
 // 7.47.0：R2 读写链路再提速——
 //   1) Web 只读且未开启工作记忆（默认）时跳过整段记忆加载（新会话少 6 次 GET / 2 RTT）；
 //   2) Telegram 在发送占位消息的网络往返期间、微信与模式/历史读取并行预热 Agent 第二批
@@ -230,7 +238,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.47.0';
+const APP_VERSION = '7.48.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

@@ -7,7 +7,7 @@ import { hitRateLimit } from './src/rate-limit.js';
 import { getChannelConfig, buildAIRequest } from './src/channel.js';
 import { requestUpstream, makeUpstreamError } from './src/upstream-client.js';
 import { handleWebAgent } from './src/web-agent.js';
-import { handleKbList } from './src/kb/api.js';
+import { handleKbList, handleKbDoc } from './src/kb/api.js';
 import { handleTgWebhook } from './src/telegram/handler.js';
 import { handleWxWebhook, handleWxApi, handleWxScheduled, maybeWakeWxDaemon } from './src/wechat/handler.js';
 import { evolveStatusText, runEvolveScheduled } from './src/evolve/index.js';
@@ -72,6 +72,11 @@ async function routeRequest(request, env, ctx) {
     // 只读：写入入口仍只在 Telegram / 微信 ClawBot，这里不提供任何写操作。
     if (request.method === 'GET' && url.pathname === '/api/kb/list') {
       return await handleKbList(request, env);
+    }
+
+    // 网页端知识库正文只读预览（面板点击某篇文档时调用；同样只读、同样口令校验）。
+    if (request.method === 'GET' && url.pathname === '/api/kb/doc') {
+      return await handleKbDoc(request, env, url);
     }
 
     // v7.22.0 自我进化只读状态：聚合计数 + 提案清单，不含用户原文与密钥。
