@@ -1,7 +1,7 @@
 // Telegram 多轮对话历史（内存 L1 + R2 L2）（_worker.js 原第 166-167,174-190,303-321 行）
 
 import { mapSetBounded, mapGetBounded } from './utils.js';
-import { storeGet, storePut, storeDelete } from './store/r2.js';
+import { storeGet, storePutChecked, storeDelete } from './store/r2.js';
 
 // ======= Telegram 多轮对话历史（内存 L1 + R2 L2） =======
 const tgHistories = new Map();
@@ -61,9 +61,17 @@ async function tgSaveHistory(env, chatId, history) {
   mapSetBounded(tgHistories, chatId, clean, undefined, tgHistoriesExp);
   const json = JSON.stringify(clean);
   const prevJson = tgHistoriesPersisted.get(chatId);
-  mapSetBounded(tgHistoriesPersisted, chatId, json, undefined);
-  if (prevJson === json) return;
-  await storePut(env, tgHistoryKey(chatId), json);
+  if (prevJson === json) return true;
+  // v7.51.0：写入成功后才记「已落盘」。旧版先写标记再走静默 storePut ——
+  // R2 抖动导致写入失败时，标记已经更新，下一次保存同样内容会被误判成已保存而永久跳过。
+  const ok = await storePutChecked(env, tgHistoryKey(chatId), json);
+  if (ok) {
+    mapSetBounded(tgHistoriesPersisted, chatId, json, undefined);
+  } else {
+    // 没落盘就清掉标记（内存缓存仍保留，当前会话照常可读），下次保存会真正重试写入
+    tgHistoriesPersisted.delete(chatId);
+  }
+  return ok;
 }
 
 async function tgClearHistory(env, chatId) {

@@ -88,8 +88,25 @@ test('parseToolArguments 修不好时返回可直接回灌的错误', () => {
     const r = parseToolArguments(bad);
     assert.equal(typeof r.error, 'string', '应判为失败：' + bad);
   }
-  // 超长参数直接拒绝，不把几十 KB 的残片丢给 JSON.parse 与修复扫描
-  assert.ok(parseToolArguments('{"a":"' + 'x'.repeat(20001) + '"}').error);
+  // 超长参数直接拒绝，不把几百 KB 的残片丢给 JSON.parse 与修复扫描
+  assert.ok(parseToolArguments('{"a":"' + 'x'.repeat(600001) + '"}').error);
+});
+
+test('parseToolArguments 修复尾逗号，并允许 save_doc 级别的大参数', () => {
+  // 尾逗号（对象 / 数组 / 嵌套 / 被截断的末尾）都能确定性修好
+  assert.deepEqual(parseToolArguments('{"a":1,}').args, { a: 1 });
+  assert.deepEqual(parseToolArguments('{"a":1,"b":[1,2,],}').args, { a: 1, b: [1, 2] });
+  // 字符串字面量里的逗号不能被误删
+  assert.deepEqual(parseToolArguments('{"s":"x,}y","a":1,}').args, { s: 'x,}y', a: 1 });
+  // 截断 + 尾逗号同时出现：去逗号后再补齐闭合括号
+  assert.deepEqual(parseToolArguments('{"query":"北京","tags":["a","b",').args, { query: '北京', tags: ['a', 'b'] });
+  // save_doc 正文可达 200000 字符（JSON 转义后可能更长），3 万字的正文不能被「参数过长」误杀
+  const content = '长文档内容\n"引用"\t'.repeat(3000);
+  const raw = JSON.stringify({ title: '长文', content });
+  assert.ok(raw.length > 20000, '构造的 JSON 参数应大于旧版 20000 字符上限');
+  const r = parseToolArguments(raw);
+  assert.equal(r.error, undefined, '大参数应正常解析：' + r.error);
+  assert.equal(r.args.content, content);
 });
 
 // ==================== 工具签名 ====================

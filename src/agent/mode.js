@@ -1,7 +1,7 @@
 // Agent 模式开关（默认开启）与专家人格选择（v7.13.0）
 
 import { mapSetBounded, mapGetBounded } from '../utils.js';
-import { storeGet, storePut } from '../store/r2.js';
+import { storeGet, storePutChecked } from '../store/r2.js';
 import { normalizePersonaId } from './personas.js';
 
 const tgAgentModeCache = new Map();
@@ -31,10 +31,18 @@ function agentGetModeCached(env, chatId) {
 async function agentSetMode(env, chatId, on) {
   const val = !!on;
   const prev = mapGetBounded(tgAgentModeCache, chatId, env && env.R2 ? tgAgentModeExp : null);
-  mapSetBounded(tgAgentModeCache, chatId, val, undefined, tgAgentModeExp, MODE_CACHE_TTL_MS);
   // 缓存里已是同一个值时不重复写 R2（重复点击 / 幂等设置）
-  if (typeof prev === 'boolean' && prev === val) return;
-  await storePut(env, 'agent_mode_' + chatId, val ? '1' : '0');
+  if (typeof prev === 'boolean' && prev === val) return true;
+  // 未绑定 R2：退化为纯内存模式，直接更新缓存
+  if (!env || !env.R2) {
+    mapSetBounded(tgAgentModeCache, chatId, val, undefined, tgAgentModeExp, MODE_CACHE_TTL_MS);
+    return true;
+  }
+  // v7.51.0：写入成功后才更新缓存并返回 true。旧版先改缓存再走静默 storePut——
+  // R2 抖动时写入失败，缓存却已是新值，再次设置同一值会被「幂等跳过」而永不重试落盘。
+  const ok = await storePutChecked(env, 'agent_mode_' + chatId, val ? '1' : '0');
+  if (ok) mapSetBounded(tgAgentModeCache, chatId, val, undefined, tgAgentModeExp, MODE_CACHE_TTL_MS);
+  return ok;
 }
 
 // ==================== 专家人格 ====================
@@ -58,10 +66,15 @@ async function agentSetPersona(env, chatId, id) {
   const raw = String(id || '').trim().toLowerCase();
   const value = (!raw || raw === 'auto' || raw === '自动') ? 'auto' : (normalizePersonaId(raw) || 'auto');
   const prev = mapGetBounded(tgPersonaCache, chatId, env && env.R2 ? tgPersonaExp : null);
-  mapSetBounded(tgPersonaCache, chatId, value, undefined, tgPersonaExp, MODE_CACHE_TTL_MS);
-  if (typeof prev === 'string' && prev === value) return value;
-  await storePut(env, PERSONA_KEY_PREFIX + chatId, value);
-  return value;
+  if (typeof prev === 'string' && prev === value) return true;
+  if (!env || !env.R2) {
+    mapSetBounded(tgPersonaCache, chatId, value, undefined, tgPersonaExp, MODE_CACHE_TTL_MS);
+    return true;
+  }
+  // 与 agentSetMode 同口径：落盘成功才更新缓存并返回 true，失败保留旧缓存以便下次真正重试
+  const ok = await storePutChecked(env, PERSONA_KEY_PREFIX + chatId, value);
+  if (ok) mapSetBounded(tgPersonaCache, chatId, value, undefined, tgPersonaExp, MODE_CACHE_TTL_MS);
+  return ok;
 }
 
 export {

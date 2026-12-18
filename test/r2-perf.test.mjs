@@ -14,7 +14,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { storeGet, storeGetMeta, storePutCas, storePutChecked, storeList, r2Snapshot, r2ResetStats } from '../src/store/r2.js';
+import { storeGet, storeGetMeta, storeGetRange, storePutCas, storePutChecked, storeList, storeListAll, r2Snapshot, r2ResetStats } from '../src/store/r2.js';
+import { tgSaveHistory } from '../src/tg-history.js';
+import { agentSaveResumeState, agentLoadResumeState, tgAgentResumeKey } from '../src/agent/resume.js';
 import { kbGetRegistry, kbGetRegistryEx, kbSaveRegistry, kbMutateRegistry } from '../src/kb/registry.js';
 import { toolSaveDoc } from '../src/kb/doc-tools.js';
 import { memoryLoad } from '../src/memory/index.js';
@@ -24,7 +26,7 @@ import { wmGet } from '../src/memory/working.js';
 import { ltGet } from '../src/memory/longterm.js';
 import { arGet } from '../src/memory/archive.js';
 import { tgAgentChat, prefetchAgentContext } from '../src/agent/loop.js';
-import { agentSetMode, agentSetPersona, agentGetPersona } from '../src/agent/mode.js';
+import { agentSetMode, agentSetPersona, agentGetMode, agentGetPersona } from '../src/agent/mode.js';
 import { loadEvolveConfig, __resetEvolveConfigCache } from '../src/evolve/store.js';
 import { markUpdateSeen } from '../src/telegram/handler.js';
 import { resetChannelConfigCache } from '../src/channel.js';
@@ -436,4 +438,128 @@ test('三层记忆合并单对象：稳态冷读 1 GET，每轮写入 1 PUT 原�
   assert.equal(r.spilled, 1);
   assert.equal(r2.stats.put - puts, 1, '要点 + 溢出沉淀在同一次 PUT（旧版要点与归档各一次）');
   assert.equal(r2.stats.get, 1, '写路径复用缓存快照，不额外回源');
+});
+
+test('storeListAll 自动翻页合并全部对象，失败 / 游标不前进 / 超页数上限都整体失败', async () => {
+  const r2 = makeR2({ 'p/a': '1', 'p/b': '2', 'p/c': '3', 'p/d': '4', 'p/e': '5', 'other/x': '0' });
+  const all = await storeListAll({ R2: r2 }, { prefix: 'p/', limit: 2 });
+  assert.equal(all.failed, false);
+  assert.deepEqual(all.objects.map(o => o.key), ['p/a', 'p/b', 'p/c', 'p/d', 'p/e']);
+  assert.equal(r2.stats.list, 3, '5 个对象按每页 2 个应翻 3 页');
+
+  // 第二页失败：整体 failed，不把半截目录当完整快照返回
+  const r2b = makeR2({ 'p/a': '1', 'p/b': '2', 'p/c': '3' });
+  let calls = 0;
+  const origList = r2b.list;
+  r2b.list = async (opts) => {
+    calls += 1;
+    if (calls === 2) throw new Error('permission denied');
+    return origList(opts);
+  };
+  const half = await storeListAll({ R2: r2b }, { prefix: 'p/', limit: 2 });
+  assert.equal(half.failed, true);
+  assert.equal(half.objects.length, 0, '失败时不能把半截目录返回');
+
+  // 游标不前进：防止死循环
+  const stuck = makeR2({ 'p/a': '1' });
+  stuck.list = async () => ({ objects: [{ key: 'p/a', size: 1 }], truncated: true, cursor: 'same' });
+  const stuckRes = await storeListAll({ R2: stuck }, { prefix: 'p/', limit: 1 });
+  assert.equal(stuckRes.failed, true);
+
+  // 达到页数上限仍未列完：整体失败并标明 truncated
+  const many = makeR2({ 'p/a': '1', 'p/b': '2', 'p/c': '3' });
+  const capped = await storeListAll({ R2: many }, { prefix: 'p/', limit: 1, maxPages: 2 });
+  assert.equal(capped.failed, true);
+  assert.equal(capped.truncated, true);
+});
+
+test('并发读取同一字节范围共享一次 GET', async () => {
+  const r2 = makeR2({ 'doc.md': 'x'.repeat(5000) });
+  const env = { R2: r2 };
+  const [a, b] = await Promise.all([
+    storeGetRange(env, 'doc.md', 0, 4096),
+    storeGetRange(env, 'doc.md', 0, 4096),
+  ]);
+  assert.equal(a, b);
+  assert.equal(r2.stats.get, 1, '相同范围并发读应合并成一次 GET');
+});
+
+test('历史保存失败不记「已落盘」，下次相同内容仍会真正重试写入', async () => {
+  const r2 = makeR2();
+  const env = { R2: r2 };
+  let fail = true;
+  const original = r2.put;
+  r2.put = async (key, value, opts) => {
+    if (fail) throw new Error('permission denied');
+    return original(key, value, opts);
+  };
+  const h = [{ role: 'user', content: '你好' }, { role: 'assistant', content: '你好呀' }];
+  const first = await tgSaveHistory(env, 'hist-fail', h);
+  assert.equal(first, false, '写入失败应如实返回 false');
+  assert.equal(r2.data.has('tg_hist_hist-fail'), false);
+  fail = false;
+  const second = await tgSaveHistory(env, 'hist-fail', h);
+  assert.equal(second, true, '同一内容再次保存应真正重试写入');
+  assert.ok(r2.data.has('tg_hist_hist-fail'));
+  const puts = r2.stats.put;
+  const third = await tgSaveHistory(env, 'hist-fail', h);
+  assert.equal(third, true);
+  assert.equal(r2.stats.put, puts, '成功后相同内容不再重复 PUT');
+});
+
+test('断点存档损坏 / 首条不是 system / 含非法角色时清掉并按无断点处理', async () => {
+  const store = new Map();
+  const env = { R2: {
+    async put(key, value) { store.set(key, String(value)); },
+    async get(key) { return store.has(key) ? { text: async () => store.get(key) } : null; },
+    async delete(key) { store.delete(key); },
+  } };
+  const key = tgAgentResumeKey('r1');
+  await agentSaveResumeState(env, 'r1', { savedAt: Date.now(), messages: [{ role: 'user', content: '你好' }] });
+  assert.equal(await agentLoadResumeState(env, 'r1'), null, '首条不是 system 的存档应被拒绝');
+  assert.equal(store.has(key), false, '坏档应被清理');
+
+  await agentSaveResumeState(env, 'r1', { savedAt: Date.now(), messages: [{ role: 'system', content: 's' }, { role: 'hacker', content: 'x' }] });
+  assert.equal(await agentLoadResumeState(env, 'r1'), null, '含非法 role 的存档应被拒绝');
+  assert.equal(store.has(key), false);
+
+  store.set(key, '{not json');
+  assert.equal(await agentLoadResumeState(env, 'r1'), null, '损坏 JSON 应被拒绝');
+  assert.equal(store.has(key), false);
+
+  const okState = { savedAt: Date.now(), messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'q' }] };
+  await agentSaveResumeState(env, 'r1', okState);
+  const loaded = await agentLoadResumeState(env, 'r1');
+  assert.ok(loaded && loaded.messages.length === 2, '合法存档应正常返回');
+});
+
+test('开关 / 人格写入失败不更新缓存，返回 false 且下次会真正重试落盘', async () => {
+  const r2 = makeR2();
+  const env = { R2: r2 };
+  let fail = true;
+  const original = r2.put;
+  r2.put = async (key, value, opts) => {
+    if (fail) throw new Error('permission denied');
+    return original(key, value, opts);
+  };
+  const ok1 = await agentSetMode(env, 'mode-fail', false);
+  assert.equal(ok1, false, '写入失败应如实返回 false');
+  assert.equal(await agentGetMode(env, 'mode-fail'), true, '未落盘的值不能当成生效缓存');
+  fail = false;
+  const ok2 = await agentSetMode(env, 'mode-fail', false);
+  assert.equal(ok2, true, '恢复后再次设置应真正写入');
+  assert.equal(await agentGetMode(env, 'mode-fail'), false);
+
+  let fail2 = true;
+  r2.put = async (key, value, opts) => {
+    if (fail2) throw new Error('permission denied');
+    return original(key, value, opts);
+  };
+  const p1 = await agentSetPersona(env, 'persona-fail', 'coder');
+  assert.equal(p1, false);
+  assert.equal(await agentGetPersona(env, 'persona-fail'), 'auto');
+  fail2 = false;
+  const p2 = await agentSetPersona(env, 'persona-fail', 'coder');
+  assert.equal(p2, true);
+  assert.equal(await agentGetPersona(env, 'persona-fail'), 'coder');
 });

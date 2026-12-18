@@ -1047,12 +1047,13 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
 
       if (!arg) {
         const cur = await agentGetMode(env, chatId);
-        await agentSetMode(env, chatId, !cur);
+        const modeSaved = await agentSetMode(env, chatId, !cur);
         const curPersona = await agentGetPersona(env, chatId);
         await sendReply(
-          !cur
+          (!cur
             ? '🤖 Agent 智能体模式已开启\n\n我会自主规划并调用 ' + AGENT_TOOL_COUNT + ' 项工具（🔍 联网搜索、📄 网页抓取、🌐 维基百科、🐙 GitHub、📑 arXiv、📰 HN 热榜、💱 汇率/币价、🛰️ DNS、🧮 计算、🧰 工具箱、🌤 天气、🕐 时间），并支持 🧠 三层记忆（会话要点/长期事实/历史归档）与 📚 知识库文档读写。\n\n🧭 当前专家：' + formatPersonaBadge(personaById(curPersona)) + '\n发送「专家列表」查看全部，或「切换专家 编程」。'
-            : '💬 已切换为普通对话模式\n\n单轮直接问答，不调用工具、不使用长期记忆。如需切回请再发「模式」或 /agent。',
+            : '💬 已切换为普通对话模式\n\n单轮直接问答，不调用工具、不使用长期记忆。如需切回请再发「模式」或 /agent。')
+            + (modeSaved ? '' : '\n\n⚠️ 写入存储失败，设置可能未保存，请稍后重试。'),
           true
         );
         return { processed: true };
@@ -1066,10 +1067,11 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
 
       if (argLower === 'auto' || argLower === '自动') {
         const prev = await agentGetPersona(env, chatId);
-        await agentSetPersona(env, chatId, 'auto');
+        const autoSaved = await agentSetPersona(env, chatId, 'auto');
         await sendReply(
           '🧭 已恢复自动选择专家' + (prev !== 'auto' ? '（原为 ' + formatPersonaBadge(personaById(prev)) + '）' : '')
-            + '\n\n之后每轮按提问自动匹配，拿不准时用通用助手。发送「专家列表」查看全部。',
+            + '\n\n之后每轮按提问自动匹配，拿不准时用通用助手。发送「专家列表」查看全部。'
+            + (autoSaved ? '' : '\n\n⚠️ 写入存储失败，设置可能未保存，请稍后重试。'),
           true
         );
         return { processed: true };
@@ -1107,14 +1109,15 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
         return { processed: true };
       }
 
-      await agentSetPersona(env, chatId, picked.id);
+      const personaSaved = await agentSetPersona(env, chatId, picked.id);
       const wasOn = await agentGetMode(env, chatId);
-      if (!wasOn) await agentSetMode(env, chatId, true);
+      const modeSaved = wasOn ? true : await agentSetMode(env, chatId, true);
       await sendReply(
         '✅ 已切换到 ' + picked.emoji + ' ' + picked.name + '（' + picked.id + '）'
           + (wasOn ? '' : '，并已开启 Agent 模式')
           + '\n\n' + picked.tagline + '。' + picked.useWhen + '。'
-          + '\n\n工具与预算已按该角色收敛；发「自动选择专家」可恢复自动。',
+          + '\n\n工具与预算已按该角色收敛；发「自动选择专家」可恢复自动。'
+          + (personaSaved && modeSaved ? '' : '\n\n⚠️ 写入存储失败，设置可能未保存，请稍后重试。'),
         true
       );
       return { processed: true };

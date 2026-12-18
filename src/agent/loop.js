@@ -833,7 +833,8 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
 
     let stepFailed = 0;
     stats.tools += toolResults.length;
-    for (const tr of toolResults) {
+    for (let ti = 0; ti < toolResults.length; ti++) {
+      const tr = toolResults[ti];
       const nm = (tr.tc && tr.tc.function && tr.tc.function.name) || 'unknown';
       const slot = toolBreakdown.get(nm) || { calls: 0, fails: 0, ms: 0, timeouts: 0 };
       slot.calls += 1;
@@ -857,8 +858,9 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
         const r = tr.result;
         if (r.startsWith('文档读取失败') || r.startsWith('未找到') || r.startsWith('未在已检索的') || r.startsWith('知识库文档为空')) {
           try {
-            const args = JSON.parse((tr.tc && tr.tc.function && tr.tc.function.arguments) || '{}');
-            const topic = String(args.query || '').trim();
+            // 复用本步已解析好的参数（旧版这里再 JSON.parse 一次原始参数串，白付一次解析）
+            const pArgs = (parsedCalls[ti] && parsedCalls[ti].args) || {};
+            const topic = String(pArgs.query || '').trim();
             if (topic.length >= 2 && topic.length <= 30) kbMissTopics.push(topic);
           } catch (e) {}
         }

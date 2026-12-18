@@ -105,11 +105,12 @@ async function storeGet(env, key, opts) {
   return (await storeGetMeta(env, key, opts)).text;
 }
 
-// 字节范围读：只取需要的一段，避免为了看 200 字把 20 万字的文档整篇拉下来
+// 字节范围读：只取需要的一段，避免为了看 200 字把 20 万字的文档整篇拉下来。
+// v7.51.0：恢复单飞共享（key 里带 range，不同范围互不串），并发读同一段只打一次 GET。
 async function storeGetRange(env, key, offset, length) {
   const off = Math.max(0, parseInt(offset, 10) || 0);
   const len = Math.max(1, parseInt(length, 10) || 1);
-  return await storeGet(env, key, { range: { offset: off, length: len }, share: false });
+  return await storeGet(env, key, { range: { offset: off, length: len } });
 }
 
 async function storePut(env, key, value, opts) {
@@ -188,6 +189,33 @@ async function storeList(env, opts) {
   }
 }
 
+// v7.51.0：统一的分页列目录封装。此前三处各自手写 while(cursor) 循环，
+// 失败语义还不一致（有的把失败页当空页、有的不防游标不前进）。这里统一约定：
+// 任一页失败 / 游标缺失或不前进 / 超过 maxPages 上限 → 整体 failed:true 且 objects 为空，
+// 调用方绝不会把「半截目录」当成完整快照去重建索引或判断缺失。
+async function storeListAll(env, opts) {
+  if (!env || !env.R2) return { objects: [], failed: false, truncated: false };
+  const o = opts || {};
+  const prefix = o.prefix || '';
+  const limit = Math.max(1, Math.min(1000, parseInt(o.limit, 10) || 1000));
+  const maxPages = Math.max(1, parseInt(o.maxPages, 10) || 50);
+  const objects = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page++) {
+    const listed = await storeList(env, { prefix: prefix, limit: limit, cursor: cursor });
+    if (!listed || listed.failed || !Array.isArray(listed.objects)) {
+      return { objects: [], failed: true, truncated: false };
+    }
+    for (const obj of listed.objects) objects.push(obj);
+    if (!listed.truncated) return { objects: objects, failed: false, truncated: false };
+    const next = listed.cursor;
+    if (!next || next === cursor) return { objects: [], failed: true, truncated: false };
+    cursor = next;
+  }
+  // 达到页数上限仍未列完：宁可明确失败，也不把部分列表当完整目录返回
+  return { objects: [], failed: true, truncated: true };
+}
+
 // 指标：AGENT_DEBUG_STATS=1 时由调用方打印，平时零成本
 function r2Snapshot() {
   return Object.assign({}, r2Stats);
@@ -213,6 +241,7 @@ export {
   storePutCas,
   storeDelete,
   storeList,
+  storeListAll,
   r2Snapshot,
   r2ResetStats,
   r2StatsLine,

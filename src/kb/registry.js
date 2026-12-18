@@ -1,7 +1,7 @@
 // 知识库文档注册表：kb/docs/registry.json 的读写与自愈重建（_worker.js 原第 786-904 行）
 
 import { KB_PREFIX } from '../store/kb.js';
-import { storeGetMeta, storeGetRange, storeList, storePutChecked, storePutCas } from '../store/r2.js';
+import { storeGetMeta, storeGetRange, storeListAll, storePutChecked, storePutCas } from '../store/r2.js';
 import { mapLimit } from '../utils.js';
 
 // ==================== 知识库文档（v6.8.0 重构，v6.9.5 缓存加速）：注册表方案 ====================
@@ -89,24 +89,14 @@ function kbFmtTags(tags) {
   const list = kbParseTags(tags);
   return list.length ? '｜标签：' + list.join('、') : '';
 }
-// 列出 kb/docs/ 下全部文档对象（分页取全量；自动排除 registry.json）
+// 列出 kb/docs/ 下全部文档对象（统一分页取全量；自动排除 registry.json）。
+// v7.51.0：分页循环收敛到 storeListAll —— 任一页失败 / 游标不前进都会整体 failed，
+// 这里必须抛出，不能把半截目录当作空库或完整快照去重建。
 async function kbListDocObjects(env) {
-  const objs = [];
-  if (!env.R2) return objs;
-  let cursor;
-  do {
-    const listed = await storeList(env, { prefix: KB_DOCS_PREFIX, limit: 1000, cursor: cursor });
-    // 任一页失败都必须丢弃部分列表，不能把它当作空库或完整快照重建。
-    if (!listed || listed.failed || !Array.isArray(listed.objects)
-      || (listed.truncated && (!listed.cursor || listed.cursor === cursor))) {
-      throw new Error('知识库文档列表读取失败');
-    }
-    for (const o of listed.objects) {
-      if (o.key !== KB_REGISTRY_KEY) objs.push(o);
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-  return objs;
+  if (!env.R2) return [];
+  const all = await storeListAll(env, { prefix: KB_DOCS_PREFIX, limit: 1000 });
+  if (!all || all.failed) throw new Error('知识库文档列表读取失败');
+  return all.objects.filter(o => o.key !== KB_REGISTRY_KEY);
 }
 // 从现有文件重建注册表（读每篇前 4096 字节的 frontmatter），并写回。
 // v7.7.0：并发读取（上限 8），文档多时重建耗时从 N × RTT 降到约 N/8 × RTT。

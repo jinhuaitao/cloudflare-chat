@@ -804,13 +804,14 @@ export async function handleTgWebhook(request, env, ctx) {
 
             if (!arg) {
               const cur = await agentGetMode(env, chatId);
-              await agentSetMode(env, chatId, !cur);
+              const modeSaved = await agentSetMode(env, chatId, !cur);
               const curPersona = await agentGetPersona(env, chatId);
               await tgApi('sendMessage', {
                 chat_id: chatId,
-                text: !cur
+                text: (!cur
                   ? "🤖 **Agent 模式已开启**\n\n我会自主规划、调用 " + AGENT_TOOL_COUNT + " 项工具（🔍 搜索、📄 网页、🌐 维基百科、🐙 GitHub、📑 arXiv、📰 HackerNews、💱 汇率/币价、🛰️ DNS/IP、🧮 计算、🧰 工具箱、🌤 天气、🕐 时间），分三层记住你告诉我的重要信息（本会话要点 / 长期事实 / 历史归档），还能用 💾 保存、📚 查阅知识库文档。\n\n🧭 当前专家：" + formatPersonaBadge(personaById(curPersona)) + "\n发送 /agent list 查看全部专家，/agent <id> 可固定角色。"
-                  : "💬 **已切换为普通对话模式**\n\n单轮问答，不调用工具、不使用长期记忆。如需 Agent 能力再发送 /agent 切回。",
+                  : "💬 **已切换为普通对话模式**\n\n单轮问答，不调用工具、不使用长期记忆。如需 Agent 能力再发送 /agent 切回。")
+                  + (modeSaved ? '' : '\n\n⚠️ 写入存储失败，设置可能未保存，请稍后重试。'),
                 parse_mode: "Markdown",
                 ...replyExtra
               });
@@ -829,11 +830,12 @@ export async function handleTgWebhook(request, env, ctx) {
 
             if (argLower === 'auto' || argLower === '自动') {
               const prev = await agentGetPersona(env, chatId);
-              await agentSetPersona(env, chatId, 'auto');
+              const autoSaved = await agentSetPersona(env, chatId, 'auto');
               await tgApi('sendMessage', {
                 chat_id: chatId,
                 text: '🧭 已恢复**自动选择**专家人格' + (prev !== 'auto' ? '（原为 ' + formatPersonaBadge(personaById(prev)) + '）' : '')
-                  + '\n\n之后每轮会根据你的提问自动匹配（' + personaCatalogText('/') + '），拿不准时用通用助手。\n发送 /agent list 查看全部。',
+                  + '\n\n之后每轮会根据你的提问自动匹配（' + personaCatalogText('/') + '），拿不准时用通用助手。\n发送 /agent list 查看全部。'
+                  + (autoSaved ? '' : '\n\n⚠️ 写入存储失败，设置可能未保存，请稍后重试。'),
                 parse_mode: "Markdown",
                 ...replyExtra
               });
@@ -882,16 +884,17 @@ export async function handleTgWebhook(request, env, ctx) {
               return;
             }
 
-            await agentSetPersona(env, chatId, picked.id);
+            const personaSaved = await agentSetPersona(env, chatId, picked.id);
             // 固定人格时顺手确保 Agent 模式开着：否则用户以为切了角色，实际走的是普通问答
             const wasOn = await agentGetMode(env, chatId);
-            if (!wasOn) await agentSetMode(env, chatId, true);
+            const modeSaved = wasOn ? true : await agentSetMode(env, chatId, true);
             await tgApi('sendMessage', {
               chat_id: chatId,
               text: '✅ 已切换到 ' + picked.emoji + ' **' + picked.name + '**（' + picked.id + '）'
                 + (wasOn ? '' : '，并已开启 Agent 模式')
                 + '\n\n' + picked.tagline + '。' + picked.useWhen + '。'
-                + '\n\n工具与预算已按该角色收敛；发送 /agent auto 可恢复自动选择。',
+                + '\n\n工具与预算已按该角色收敛；发送 /agent auto 可恢复自动选择。'
+                + (personaSaved && modeSaved ? '' : '\n\n⚠️ 写入存储失败，设置可能未保存，请稍后重试。'),
               parse_mode: "Markdown",
               ...replyExtra
             });

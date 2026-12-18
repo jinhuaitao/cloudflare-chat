@@ -6,7 +6,7 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jinhuaitao/cloudflare-chat)
 ![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js)
-![Tests](https://img.shields.io/badge/tests-622%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-628%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 零依赖 · 流式 SSE · PWA 离线 · R2 持久化 · 单 Worker 全栈
@@ -104,7 +104,7 @@ flowchart LR
 cp .dev.vars.example .dev.vars   # 本地密钥
 npx wrangler dev                 # http://localhost:8787
 npm run verify                   # 一致性检查 + 全量回归
-npm test  # 622 个用例
+npm test  # 628 个用例
 npm run check                    # 版本号 / 语法 / 演示页 / 用例数
 npm run build:tts-demo           # 重新生成 TTS 演示页
 ```

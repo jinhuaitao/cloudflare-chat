@@ -1,6 +1,6 @@
 // R2 文件夹布局与知识库记忆的 Markdown 镜像辅助（_worker.js 原第 196-275 行）
 
-import { storePut, storeList, storeDelete } from './r2.js';
+import { storePut, storeList, storeListAll, storeDelete } from './r2.js';
 
 // ---------- R2 文件夹布局（v6.6.6 起，v6.6.7 补充 md 镜像，v7.1.0 性能优化） ----------
 // R2 没有真正的目录，用 key 前缀 + '/' 模拟文件夹，控制台按此展示层级。
@@ -52,12 +52,14 @@ async function kbDeleteMemDir(env, chatId) {
   try {
     const prefix = kbMemDir(chatId);
     let cursor;
-    do {
+    for (let page = 0; page < 50; page++) {
       const listed = await storeList(env, { prefix: prefix, cursor: cursor, limit: 1000 });
+      if (!listed || listed.failed) break;
       const keys = (listed.objects || []).map(function (o) { return o.key; });
       if (keys.length) await storeDelete(env, keys);
-      cursor = listed.truncated ? listed.cursor : undefined;
-    } while (cursor);
+      if (!listed.truncated || !listed.cursor || listed.cursor === cursor) break;
+      cursor = listed.cursor;
+    }
   } catch (e) {}
 }
 // 回补 md 镜像：给缺 file 字段的老条目分配文件名，并补建 R2 里缺失的 md 文件。
@@ -85,16 +87,13 @@ async function kbBackfillMd(env, chatId, arr, forceVerify) {
     if (puts.length) await Promise.all(puts);
     return indexChanged;
   }
-  // 显式全量校验模式：查目录找出 R2 里缺失的 md
-  const existing = new Set();
+  // 显式全量校验模式：查目录找出 R2 里缺失的 md（统一走 storeListAll，列失败时不做盲目回补）
+  let existing = null;
   try {
-    let cursor;
-    do {
-      const listed = await storeList(env, { prefix: dir, limit: 1000, cursor: cursor });
-      for (const o of (listed.objects || [])) existing.add(o.key);
-      cursor = listed.truncated ? listed.cursor : undefined;
-    } while (cursor);
+    const all = await storeListAll(env, { prefix: dir, limit: 1000 });
+    if (!all.failed) existing = new Set(all.objects.map(o => o.key));
   } catch (e) {}
+  if (!existing) return indexChanged;
   const puts = [];
   for (const m of need) {
     const key = dir + m.file;

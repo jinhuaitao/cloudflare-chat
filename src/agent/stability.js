@@ -69,13 +69,40 @@ async function readErrorBody(resp, maxChars) {
 // 模型输出被 max_tokens 截断时，参数 JSON 常以 "缺少结尾引号 / 括号 / 末尾半截键" 结束。
 // 旧版直接 JSON.parse 失败后退化成 {}，工具拿着空参数白跑一次并计一次失败；
 // 这里做确定性补齐（只补结构，不猜语义），修不好就明确报失败让模型重出。
-const ARG_TEXT_MAX = 20000;
+const ARG_TEXT_MAX = 600000;
 
 function stripJsonFence(s) {
   return String(s || '')
     .replace(/^\s*```(?:json|JSON)?\s*/, '')
     .replace(/\s*```\s*$/, '')
     .trim();
+}
+
+// 去掉对象 / 数组末尾多余的逗号（{"a":1,} / [1,2,]）—— 模型输出里很常见，JSON.parse 会直接失败。
+// 逐字符扫描并跳过字符串字面量，避免误伤正文里的逗号；不合法/截断的结构交给后面的补齐逻辑。
+function stripTrailingCommas(s) {
+  let out = '';
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) {
+      out += c;
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') { inStr = true; out += c; continue; }
+    if (c === ',') {
+      let j = i + 1;
+      while (j < s.length && /\s/.test(s[j])) j++;
+      // 紧跟闭合括号、或位于被截断的末尾：都是多余的尾逗号
+      if (j >= s.length || s[j] === '}' || s[j] === ']') continue;
+    }
+    out += c;
+  }
+  return out;
 }
 
 // 扫描一遍算出未闭合的引号与括号，生成候选修复文本
@@ -115,12 +142,22 @@ function parseToolArguments(raw) {
   if (typeof raw === 'object') return { args: raw };
   const text = stripJsonFence(raw);
   if (!text) return { args: {} };
+  // 上限要盖得住合法的大参数：save_doc 正文最长 200000 字符，JSON 转义后可能翻倍。
+  // 旧版写死 20000 字符，导致「保存 2 万字以上的文档」必然被拒（参数过长），与知识库上限矛盾。
   if (text.length > ARG_TEXT_MAX) return { error: '参数过长（超过 ' + ARG_TEXT_MAX + ' 字符）' };
   try {
     const first = JSON.parse(text);
     return { args: first && typeof first === 'object' && !Array.isArray(first) ? first : {} };
   } catch (e) {}
-  for (const cand of repairCandidates(text)) {
+  // 尾逗号是模型最常见的 JSON 小毛病：先去尾逗号再走截断补齐，能一次修好的不再判失败
+  const noComma = stripTrailingCommas(text);
+  if (noComma !== text) {
+    try {
+      const v = JSON.parse(noComma);
+      if (v && typeof v === 'object' && !Array.isArray(v)) return { args: v, repaired: true };
+    } catch (e) {}
+  }
+  for (const cand of repairCandidates(noComma)) {
     try {
       const v = JSON.parse(cand);
       if (v && typeof v === 'object' && !Array.isArray(v)) return { args: v, repaired: true };
