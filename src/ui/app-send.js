@@ -544,7 +544,21 @@ export default `  async function sendMessage() {
       sendBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"></path></svg>';
       
       updateSendButton();
-      if (isCurrentActiveSession()) userInput.focus();
+      // 回复结束（正常完成 / 手动中止 / 出错都走这里）：
+      // 桌面端仍聚焦输入框，方便连续追问；移动端主动收起软键盘并把视图贴回底部，
+      // 否则刚生成的回答会被弹起的键盘遮住半屏。
+      if (isCurrentActiveSession()) {
+        if (isMobileViewport()) {
+          collapseMobileKeyboard();
+          if (isNearBottom) {
+            setTimeout(function () {
+              if (isCurrentActiveSession() && isNearBottom) scrollArea.scrollTop = scrollArea.scrollHeight;
+            }, 320);
+          }
+        } else {
+          userInput.focus();
+        }
+      }
     }
   }
 
