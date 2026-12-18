@@ -847,3 +847,28 @@ test('统一键同样防路径穿越', () => {
   assert.equal(memKey('a/../../b'), 'kb/mem3/ab.json');
   assert.ok(memKey('../../etc').indexOf('..') === -1);
 });
+
+test('memoryLoad 复用 L2 挑选结果渲染提示词，更换提问时重新排序', async () => {
+  const env = { R2: makeR2() };
+  const id = 'picked-reuse';
+  await ltSave(env, id, '用户喜欢喝乌龙茶');
+  await ltSave(env, id, '用户住在杭州西湖边');
+  const bundle = await memoryLoad(env, id, '乌龙');
+  assert.ok(Array.isArray(bundle.pickedLongterm), 'bundle 应带出本轮 L2 挑选结果');
+  assert.equal(bundle.pickedLongterm[0].fact, '用户喜欢喝乌龙茶');
+  const block = memoryPromptBlock(bundle, '乌龙');
+  assert.ok(block.includes('乌龙茶') && block.includes('西湖'));
+  assert.ok(block.indexOf('乌龙茶') < block.indexOf('西湖'), '同提问复用挑选结果：相关项在前');
+  assert.equal(block, memoryPromptBlock(bundle, '乌龙'));
+  const other = memoryPromptBlock(bundle, '杭州');
+  assert.ok(other.indexOf('西湖') < other.indexOf('乌龙茶'), '换了提问必须按新提问重新排序');
+});
+
+test('memorySearchText 一次加载三层并命中 L2（不再重复 ltGet）', async () => {
+  const env = { R2: makeR2() };
+  const id = 'search-once';
+  await ltSave(env, id, '用户喜欢喝乌龙茶');
+  const out = await memorySearchText(env, id, '乌龙茶');
+  assert.ok(out.includes('L2 长期记忆'), out.slice(0, 200));
+  assert.ok(out.includes('乌龙茶'));
+});

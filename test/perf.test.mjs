@@ -528,3 +528,45 @@ test('收尾写入延后已接到 TG / 微信双端的四条回复路径', async
   // 回复分片复用 context_token，不再每片读一次 R2
   assert.ok(wx.includes('replyCtxToken === null'), 'wechat：回复分片未复用 context_token');
 });
+
+test('同一轮工具调用参数只解析一次（签名/回灌/描述/执行共用）', async () => {
+  const marker = '__OPT_MARK__';
+  const argsJson = JSON.stringify({ action: 'text_stats', input: marker });
+  let parses = 0;
+  const realParse = JSON.parse;
+  JSON.parse = function (s, rev) {
+    if (typeof s === 'string' && s.includes(marker) && s.includes('"action"') && !s.includes('choices')) parses += 1;
+    return realParse.call(JSON, s, rev);
+  };
+  let calls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return sseResp([{ choices: [{ delta: { tool_calls: [{
+        index: 0, id: 'opt-1', type: 'function',
+        function: { name: 'toolkit', arguments: argsJson },
+      }] } }] }]);
+    }
+    return sseResp([{ choices: [{ delta: { content: '统计完成。' } }] }]);
+  };
+  try {
+    const r = await tgAgentChat({ ...ENV, AGENT_MAX_STEPS: '3' }, noopTgApi, 'opt-parse-once', 'mock-model',
+      [{ role: 'user', content: '统计文本' }], true, null, { maxRuntimeMs: 30000, persona: 'auto', workingMemory: false });
+    assert.equal(r.error, undefined, r.error);
+    assert.equal(r.text, '统计完成。');
+    assert.equal(parses, 1, '同一份工具参数应只 JSON.parse 一次，实际 ' + parses + ' 次');
+  } finally {
+    JSON.parse = realParse;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Telegram 占位消息在第一批 R2 读取之前发出（网络往返与读取重叠）', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/telegram/handler.js', import.meta.url), 'utf8');
+  const placeholderAt = src.indexOf('const pendingMsgPromise = tgApi(');
+  const firstReadAt = src.indexOf('const [storedModel, useAgent, baseHistory] = await Promise.all([');
+  assert.ok(placeholderAt > 0 && firstReadAt > 0);
+  assert.ok(placeholderAt < firstReadAt, '占位消息必须先于模型/开关/历史读取发起，冷启动才不白等一个 R2 往返');
+});

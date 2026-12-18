@@ -214,6 +214,14 @@ async function requestUpstream(env, cfg, opts = {}) {
     ? Math.max(1, Math.min(12, Math.floor(opts.maxAttempts)))
     : envInt(env, 'API_RETRY_MAX_ATTEMPTS', defaultMaxAttempts, 1, 12);
   const fetchImpl = opts.fetchImpl || fetch;
+  // 请求体只序列化一次：重试/切 Key 时 payload 完全相同，旧版每次尝试都重新
+  // JSON.stringify 整个上下文（多步 Agent 的长上下文在 429 重试时是纯浪费）。
+  let payloadBody;
+  try {
+    payloadBody = JSON.stringify(cfg.payload);
+  } catch (e) {
+    return { ok: false, kind: 'config', status: 0, attempts: 0, throttled: false, retryable: false, error: '请求体序列化失败' };
+  }
   const extraHeaders = opts.headers && typeof opts.headers === 'object' ? opts.headers : null;
   const handleResponse = typeof opts.handleResponse === 'function' ? opts.handleResponse : null;
   const onRetry = typeof opts.onRetry === 'function' ? opts.onRetry : null;
@@ -325,7 +333,7 @@ async function requestUpstream(env, cfg, opts = {}) {
       resp = await fetchImpl(cand.url, {
         method: 'POST',
         headers,
-        body: JSON.stringify(cfg.payload),
+        body: payloadBody,
         signal: AbortSignal.timeout(attemptTimeout),
       });
     } catch (e) {

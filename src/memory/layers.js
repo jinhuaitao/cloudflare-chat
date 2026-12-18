@@ -114,9 +114,20 @@ export function clipText(s, max) {
 }
 
 // ---------- 归一化与主题键（沿用旧版语义，保证老记忆不被重复判定） ----------
-// 转小写、去全部空白："我养了一只猫 叫汤圆" 与 "我养了一只猫叫汤圆" 归一化后相同
+// 转小写、去全部空白："我养了一只猫 叫汤圆" 与 "我养了一只猫叫汤圆" 归一化后相同。
+// v7.49.0：按原文缓存归一化结果 —— 同一批 L2 记忆每轮会被 ltTouch / dedupe / 覆盖判定
+// 反复归一化多次，缓存后稳态只剩一次 Map 查找。超长文本（用户提问等）不缓存，避免内存被大串占满。
+const MEM_NORM_CACHE_MAX = 2000;
+const memNormCache = new Map();
 export function memNorm(fact) {
-  return String(fact || '').toLowerCase().replace(/\s+/g, '');
+  const key = String(fact || '');
+  if (key.length > 512) return key.toLowerCase().replace(/\s+/g, '');
+  const hit = memNormCache.get(key);
+  if (hit !== undefined) return hit;
+  const v = key.toLowerCase().replace(/\s+/g, '');
+  if (memNormCache.size >= MEM_NORM_CACHE_MAX) memNormCache.clear();
+  memNormCache.set(key, v);
+  return v;
 }
 
 // 主题键：归一化文本中第一个 是/为/:/：/=/＝ 之前的部分（至少 2 字符）。

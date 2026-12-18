@@ -115,7 +115,12 @@ export default `  async function sendMessage() {
 
       function scheduleUpdateUI(force = false) {
         const now = Date.now();
-        if (!force && now - lastRenderTime < 60) return;
+        // v7.49.0：流式正文越长，整段 Markdown 重新解析 + XSS 清洗越贵（O(n²) 总开销）。
+        // 短文本保持 60ms 的顺滑节奏，超过 2K / 6K 字符后分别放宽到 90ms / 150ms，
+        // 手机端不再每帧重排整篇长回答；收尾时 force=true 仍会立即渲染最终结果。
+        const len = aiContent.length;
+        const minInterval = len > 6000 ? 150 : (len > 2000 ? 90 : 60);
+        if (!force && now - lastRenderTime < minInterval) return;
         if (isRenderPending) return;
         isRenderPending = true;
 

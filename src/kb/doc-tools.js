@@ -530,7 +530,7 @@ async function kbSearchDocBodyEx(env, entries, query) {
       const STEP = 800;
       let bestScore = 0;
       let bestPos = -1;
-      for (let pos = 0; pos < lower.length; pos += STEP) {
+      const scoreWindow = (pos) => {
         const winText = lower.slice(pos, pos + WIN);
         let score = titleBonus;
         let matchedLongTokens = 0;
@@ -555,11 +555,37 @@ async function kbSearchDocBodyEx(env, entries, query) {
             }
           }
         }
-        if (hasLongTokenInQuery && matchedLongTokens === 0) continue;
+        if (hasLongTokenInQuery && matchedLongTokens === 0) return;
         if (score > bestScore) {
           bestScore = score;
           bestPos = pos;
         }
+      };
+      if (!hasLongTokenInQuery) {
+        // 纯单字查询没有可用来剪枝的长词，只能逐窗评估（与旧版一致）
+        for (let pos = 0; pos < lower.length; pos += STEP) scoreWindow(pos);
+      } else {
+        // v7.49.0：只评估真正含有长词命中的窗口。旧版对整篇每个 800 字窗口都做一次
+        // slice + 全词表 indexOf —— 20 万字文档 × 十余个分词就是几千次 1200 字扫描；
+        // 命中稀疏时绝大多数窗口根本不可能得分（matchedLongTokens === 0 会直接跳过）。
+        // 这里先扫长词出现位置并按步长映射到候选窗口（窗口必须完整包含长词才计分，
+        // 因此按出现起点落窗即可；跨到前一个窗口的情况只在起点落在前窗末尾 400 字内），
+        // 再按位置升序逐窗打分：打分公式与「并列取首个」的规则和旧版逐字一致。
+        const winSet = new Set();
+        for (const tk of longTokens) {
+          let from = 0;
+          while (true) {
+            const idx = lower.indexOf(tk, from);
+            if (idx === -1) break;
+            const k = Math.floor(idx / STEP);
+            winSet.add(k);
+            if (idx % STEP < WIN - STEP && k > 0) winSet.add(k - 1);
+            // 同一窗口内的后续出现不可能标记出新的窗口，直接跳到下一个窗口起点
+            from = Math.max(idx + 1, (k + 1) * STEP);
+          }
+        }
+        const positions = Array.from(winSet).filter(k => k * STEP < lower.length).sort((a, b) => a - b);
+        for (const k of positions) scoreWindow(k * STEP);
       }
       if (bestScore > 0 && bestPos >= 0) {
         let anchor = bestPos;

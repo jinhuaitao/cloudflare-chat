@@ -917,3 +917,52 @@ test('handleKbDoc 长文档按上限截断并标注 truncated', async () => {
   assert.equal(data.content.length, KB_DOC_PREVIEW_MAX);
   assert.equal(data.chars, KB_DOC_PREVIEW_MAX + 500);
 });
+
+// ==================== 正文检索：候选窗口剪枝（v7.49.0） ====================
+
+test('正文检索稀疏命中：靠后的高分窗口入选，不被早期弱命中抢走', async () => {
+  const r2 = makeR2();
+  const filler = 'x'.repeat(4000);
+  // 早期只有 alpha（带 earlyonly 标记），约 1.7 万字符后 alpha 与 beta 同窗（不连续，避免走精确子串短路）
+  const content = filler.slice(0, 1000) + ' alpha earlyonly ' + filler + filler + filler + filler
+    + ' alpha ' + filler.slice(0, 100) + ' beta ' + filler.slice(0, 500);
+  r2.data.set('kb/docs/稀疏.md', docBody('稀疏', content));
+  const entry = { file: '稀疏.md', title: '稀疏', updated_at: 'v1' };
+  const res = await kbSearchDocBodyEx({ R2: r2 }, [entry], 'alpha beta');
+  assert.ok(res.snippet && res.snippet.includes('beta'), '应命中靠后的双词窗口');
+  assert.equal(res.snippet.includes('earlyonly'), false, '早期低分窗口不应入选');
+});
+
+test('正文检索跨窗口边界的命中不遗漏', async () => {
+  const r2 = makeR2();
+  // target 起点 1195：窗口 0 [0,1200) 放不下整个词，窗口 1 [800,2000) 完整包含
+  const content = 'x'.repeat(1195) + 'target' + 'x'.repeat(500);
+  r2.data.set('kb/docs/边界.md', docBody('边界', content));
+  const entry = { file: '边界.md', title: '边界', updated_at: 'v1' };
+  const res = await kbSearchDocBodyEx({ R2: r2 }, [entry], 'target zzz');
+  assert.ok(res.snippet && res.snippet.includes('target'), '跨边界窗口必须被评估到');
+});
+
+test('正文检索纯单字查询仍按全窗口评估', async () => {
+  const r2 = makeR2();
+  const content = 'x'.repeat(5000) + '猫' + 'x'.repeat(500);
+  r2.data.set('kb/docs/单字.md', docBody('单字', content));
+  const entry = { file: '单字.md', title: '单字', updated_at: 'v1' };
+  const res = await kbSearchDocBodyEx({ R2: r2 }, [entry], '猫 狗');
+  assert.ok(res.snippet && res.snippet.includes('【命中 1'), '纯单字分词没有长词可剪枝，不能漏检');
+});
+
+test('正文检索并列得分仍取最早窗口（与旧版逐窗扫描同序）', async () => {
+  const r2 = makeR2();
+  const filler = 'x'.repeat(3000);
+  const content = filler.slice(0, 1200) + ' alpha ' + filler + ' alpha ' + filler.slice(0, 200);
+  const body = docBody('并列', content);
+  r2.data.set('kb/docs/并列.md', body);
+  const entry = { file: '并列.md', title: '并列', updated_at: 'v1' };
+  const res = await kbSearchDocBodyEx({ R2: r2 }, [entry], 'alpha zzz');
+  assert.ok(res.snippet && res.snippet.includes('alpha'));
+  const m = /offset=(\d+)/.exec(res.snippet);
+  assert.ok(m, res.snippet.slice(0, 120));
+  // 片段起点 = 首个 alpha 位置 - 450；若取了靠后的并列窗口会明显更大
+  assert.equal(Number(m[1]), body.indexOf('alpha') - 450);
+});

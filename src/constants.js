@@ -19,6 +19,16 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.49.0：每轮 CPU 与关键路径优化（详见 PERFORMANCE-ANALYSIS.md）——
+//   1) 记忆：L2 分词集合按原文缓存、memNorm 缓存、ltGet 不再二次克隆、memoryLoad 的 L2 挑选结果
+//      供提示词渲染复用、memorySearchText 不再重复 ltGet；
+//   2) Agent 循环：同一轮 tool_call 参数只解析一次（签名/回灌/描述/执行共用），
+//      上游请求体在重试/切 Key 间只序列化一次；
+//   3) 知识库正文检索：先扫长词命中再只评估候选窗口（打分与并列取首个规则与旧版一致），
+//      20 万字稀疏命中场景窗口扫描耗时约降到 1/4；
+//   4) 人格路由：personaRouteDetail 复用路由时的打分明细，不再重复打分；
+//   5) 关键路径：Telegram 占位消息先于第一批 R2 读取发出（网络往返与读取重叠）；
+//      Web 流式长文本自适应降低整段 Markdown 重解析频率。
 // 7.48.0：Web 端体验完善——
 //   1) 会话管理：侧栏实时搜索（标题 + 消息正文，Ctrl/⌘+K 聚焦）、会话重命名（内联编辑）、
 //      导出当前对话 Markdown / 全部对话 JSON、清空本地对话（带确认）；
@@ -238,7 +248,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.48.0';
+const APP_VERSION = '7.49.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

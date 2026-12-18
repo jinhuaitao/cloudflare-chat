@@ -396,3 +396,33 @@ test('/api/chat 识别 HTTP 200 的限流错误体并重试成功', async () => 
     assert.equal(calls.length, 2);
   });
 });
+
+test('重试 / 切 Key 时请求体只序列化一次', async () => {
+  resetChannelConfigCache();
+  const env = fastEnv({ API_KEY_1: 'k1,k2' });
+  const cfg = buildAIRequest(env, 'mock-model', [{ role: 'user', content: '你好' }], true);
+  const marker = '__SERIALIZE_ONCE__';
+  cfg.payload = { ...cfg.payload, marker };
+  let stringifies = 0;
+  const origStringify = JSON.stringify;
+  JSON.stringify = function (value, ...rest) {
+    if (value && typeof value === 'object' && value.marker === marker) stringifies += 1;
+    return origStringify.call(JSON, value, ...rest);
+  };
+  try {
+    await withFetch(async (url, init, n) => {
+      if (n === 1) return new Response('too many requests', { status: 429 });
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }, async () => {
+      const r = await requestUpstreamJson(env, cfg, {
+        deadline: Date.now() + 5000, timeoutMs: 1000, maxAttempts: 3,
+      });
+      assert.equal(r.ok, true);
+    });
+    assert.equal(stringifies, 1, '两次尝试应共用同一份请求体字符串，实际序列化 ' + stringifies + ' 次');
+  } finally {
+    JSON.stringify = origStringify;
+  }
+});

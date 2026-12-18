@@ -105,7 +105,9 @@ export async function ltGet(env, chatId) {
     // 索引写成功才删孤儿 md：写失败时保持原样，下次加载会重试
     if (res.ok && cleanupOrphans.length) await kbDeleteKeys(env, cleanupOrphans);
   }
-  return cloneList(arr);
+  // dedupeEntries 已经为每条记忆生成了独立的新对象（不与缓存快照共享引用），
+  // 直接返回即可，不再做一次全量 cloneList（最多 240 条）。
+  return arr;
 }
 
 // 超容量时按衰减分淘汰，返回 { kept, dropped }
@@ -263,6 +265,22 @@ export async function ltTouch(env, chatId, facts) {
 // opts.includeAll=true 时，与提问无关的记忆也会按衰减分排在后面一起返回——
 // 提示词需要"用户画像"的完整性（高权重偏好即使与本次提问无关也该被模型看到），
 // 而检索只需要命中项。两种用途共用同一套打分，避免排序口径分裂。
+//
+// v7.49.0：按 fact 原文缓存分词集合。一轮对话里 L2 会被排序两次（memoryLoad 记命中、
+// memoryPromptBlock 渲染提示词），240 条记忆 = 每轮近 500 次重复分词；
+// 缓存后同一批记忆只切一次词，后续排序只剩集合查找。
+const FACT_TOKEN_CACHE_MAX = 1000;
+const factTokenCache = new Map();
+function factTokenSet(fact) {
+  const key = String(fact || '');
+  const hit = factTokenCache.get(key);
+  if (hit) return hit;
+  const set = new Set(memTokens(key));
+  if (factTokenCache.size >= FACT_TOKEN_CACHE_MAX) factTokenCache.clear();
+  factTokenCache.set(key, set);
+  return set;
+}
+
 export function rankLongterm(arr, query, limit, opts) {
   const list = Array.isArray(arr) ? arr : [];
   const includeAll = !!(opts && opts.includeAll);
@@ -275,7 +293,7 @@ export function rankLongterm(arr, query, limit, opts) {
   }
   const scored = [];
   for (const m of list) {
-    const fSet = new Set(memTokens(m.fact));
+    const fSet = factTokenSet(m.fact);
     let rel = 0;
     for (const t of qTokens) {
       if (fSet.has(t)) rel += t.length >= 2 ? 2 : 1;

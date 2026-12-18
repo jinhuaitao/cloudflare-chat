@@ -38,11 +38,13 @@ export async function memoryLoad(env, chatId, query, opts) {
   const budgets = memBudgets(memLimits(env).promptBudget);
 
   // 命中计数只更新内存缓存，搭每轮 L1 写入免费落盘（store.js 合并单对象的红利），
-  // 让"常被用到的事实"在后续淘汰中更抗跌，且重启不再清零
-  if (lt.length) {
+  // 让"常被用到的事实"在后续淘汰中更抗跌，且重启不再清零。
+  // v7.49.0：这次挑出的结果随 bundle 带给 memoryPromptBlock 复用（同一轮同一提问），
+  // 旧版渲染提示词时会把 240 条 L2 再分词、再排序一遍。
+  const pickedL2 = lt.length ? pickLongterm(lt, query, budgets.L2) : [];
+  if (pickedL2.length) {
     try {
-      const picked = pickLongterm(lt, query, budgets.L2);
-      await ltTouch(env, chatId, picked.map(m => m.fact));
+      await ltTouch(env, chatId, pickedL2.map(m => m.fact));
     } catch (e) {}
   }
 
@@ -52,6 +54,7 @@ export async function memoryLoad(env, chatId, query, opts) {
     archive: ar,
     budgets: budgets,
     query: String(query || ''),
+    pickedLongterm: pickedL2,
     stats: {
       l1Items: Array.isArray(wm.items) ? wm.items.length : 0,
       l1Pins: Array.isArray(wm.pins) ? wm.pins.length : 0,
@@ -97,7 +100,11 @@ export function memoryPromptBlock(bundle, query) {
 
   // L2
   const lt = Array.isArray(bundle.longterm) ? bundle.longterm : [];
-  const pickedLt = lt.length ? pickLongterm(lt, q, budget.L2) : [];
+  // 同一轮里 memoryLoad 已经按同一提问挑过一次：直接复用，不重复分词排序。
+  // 调用方换了提问（或手工构造 bundle）时仍按原逻辑现算。
+  const pickedLt = (Array.isArray(bundle.pickedLongterm) && q === bundle.query)
+    ? bundle.pickedLongterm
+    : (lt.length ? pickLongterm(lt, q, budget.L2) : []);
   if (pickedLt.length) {
     const lines = pickedLt.map(m => {
       const label = m.kind && m.kind !== 'fact' ? '[' + (MEM_KIND_LABEL[m.kind] || m.kind) + '·权重' + (m.weight || 3) + '] ' : '';
@@ -181,8 +188,15 @@ export async function memorySearchText(env, chatId, query) {
   }
   if (l1.length) out.push('▸ L1 工作记忆（本会话）：\n' + l1.slice(0, 5).join('\n'));
 
-  // L2：分词相关性
-  const l2 = await ltSearch(env, chatId, q, 6).catch(() => []);
+  // L2：分词相关性。直接对上面已加载的 lt 排序（旧版 ltSearch 内部又调一次 ltGet，
+  // 等于把最多 240 条记忆重新规范化/克隆一遍，纯属重复劳动）；命中计数照旧累加。
+  let l2 = [];
+  if (Array.isArray(lt) && lt.length) {
+    try {
+      l2 = rankLongterm(lt, q, 6, { halflifeDays: memLimits(env).halflifeDays });
+      if (l2.length) await ltTouch(env, chatId, l2.map(m => m.fact));
+    } catch (e) { l2 = []; }
+  }
   if (l2.length) {
     out.push('▸ L2 长期记忆：\n' + l2.map(m => {
       const label = m.kind && m.kind !== 'fact' ? '[' + (MEM_KIND_LABEL[m.kind] || m.kind) + '] ' : '';

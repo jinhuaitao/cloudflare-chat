@@ -131,9 +131,11 @@ function parseToolArguments(raw) {
 
 // 工具调用签名：name + 规范化后的参数，用于检测模型是否在原地打转。
 // 参数走修复解析，被截断的同一调用与补全后的调用视为同一次，熔断才抓得住。
-function toolCallSignature(tc) {
+// 第二个参数可选：调用方已经解析过参数时直接复用，避免同一份 JSON 被重复 parse
+// （大参数工具调用如 save_doc 正文，单次解析的开销并不可忽略）。
+function toolCallSignature(tc, parsedResult) {
   const fn = (tc && tc.function) || {};
-  const parsed = parseToolArguments(fn.arguments);
+  const parsed = parsedResult || parseToolArguments(fn.arguments);
   const args = parsed.args || {};
   const keys = Object.keys(args).sort();
   const norm = {};

@@ -672,9 +672,14 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
       }
     }
 
-    // 调用签名只算一次：熔断用的排序串与工具执行时的去重键共用，
-    // 旧版每步把同一批 tool_calls 解析并 stringify 两遍
-    const callSigs = toolCalls.map(toolCallSignature);
+    // 参数只解析一次：调用签名、回灌给上游的 tool_calls、进度描述与工具执行
+    // 共用同一份修复解析结果。旧版每个 tool_call 最多重复 JSON.parse 四次，
+    // 大参数调用（如 save_doc 带整篇正文）在每步都会白付这份 CPU。
+    const parsedCalls = toolCalls.map((tc) => {
+      const fn = (tc && tc.function) || {};
+      return parseToolArguments(fn.arguments);
+    });
+    const callSigs = toolCalls.map((tc, i) => toolCallSignature(tc, parsedCalls[i]));
     const stepSig = callSigs.slice().sort().join(';;');
     callSigHistory.push(stepSig);
     if (toolCalls.length) sigCount.set(stepSig, (sigCount.get(stepSig) || 0) + 1);
@@ -711,9 +716,9 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
       // 回灌给上游的 assistant.tool_calls 必须是合法 JSON：原始串可能被 max_tokens
       // 截断，严格校验的上游会直接 400。统一换成修复后的参数（修不好就是 {}），
       // 真正的失败原因由随后的 tool 消息告诉模型。
-      assistantMsg.tool_calls = toolCalls.map((tc) => {
+      assistantMsg.tool_calls = toolCalls.map((tc, i) => {
         const fn = tc.function || {};
-        const parsed = parseToolArguments(fn.arguments);
+        const parsed = parsedCalls[i] || {};
         return { id: tc.id, type: 'function', function: { name: fn.name, arguments: JSON.stringify(parsed.args || {}) } };
       });
     }
@@ -747,9 +752,9 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
 
     await rollbackStreamed(msg.forwarded);
 
-    const descs = toolCalls.map(tc => {
+    const descs = toolCalls.map((tc, i) => {
       const fn = (tc && tc.function) || {};
-      const parsed = parseToolArguments(fn.arguments);
+      const parsed = parsedCalls[i] || {};
       return describeToolCall(fn.name || 'unknown', parsed.args || {});
     });
     fireProgress(stepLabel + '\n' + descs.join('\n'), true);
@@ -773,7 +778,7 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
       }
       // 参数先修复再执行：被截断的 JSON 修不好时直接判失败并告诉模型怎么改，
       // 避免拿 {} 去跑一次必然失败的工具，白烧一步与一份上下文
-      const parsed = parseToolArguments(fn.arguments);
+      const parsed = parsedCalls[tcIdx] || parseToolArguments(fn.arguments);
       if (parsed.error) {
         return {
           tc,

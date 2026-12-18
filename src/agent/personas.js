@@ -477,8 +477,14 @@ function decideRoute(ranked) {
 }
 
 // 自动路由：命中不足或前两名同分（意图不明确）时回落通用人格
+// v7.49.0：把这次打分的完整明细挂在裁决对象上（WeakMap，不污染对外结构），
+// personaRouteDetail 直接复用，不再对同一句话把 12 个角色 × 全部词表重打一遍。
+const routeRankedCache = new WeakMap();
 function routePersona(text, personaList) {
-  return decideRoute(rankPersonas(text, personaList));
+  const ranked = rankPersonas(text, personaList);
+  const decision = decideRoute(ranked);
+  try { routeRankedCache.set(decision, ranked); } catch (e) {}
+  return decision;
 }
 
 // 短追问识别：只有明显的承接语气或指代词才允许沿用上一轮角色。
@@ -763,7 +769,9 @@ function personaRouteDetail(route, text) {
   }
   // 手动固定时自动打分与实际执行无关，列出来只会误导，直接返回结论
   if (route.source === 'manual' || !text) return detail;
-  const ranked = explainRoute(String(text)).ranked;
+  // 路由时已经算过完整打分明细就复用；手工构造的 route 没有缓存，退回现算
+  const cachedRanked = routeRankedCache.get(route);
+  const ranked = cachedRanked || explainRoute(String(text)).ranked;
   detail.ranked = ranked
     .filter(r => r.score > 0)
     .slice(0, ROUTE_DETAIL_MAX_RANKED)

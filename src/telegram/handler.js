@@ -899,6 +899,23 @@ export async function handleTgWebhook(request, env, ctx) {
           }
 
           let targetModelId = mapGetBounded(tgUserModels, chatId, env && env.R2 ? tgUserModelsExp : null);
+          // v7.49.0：占位消息与 typing 状态不依赖任何 R2 读取结果 —— 先发出去，
+          // 让 Telegram 网络往返与「模型/开关/历史」读取重叠。旧版要等第一批 R2 读完
+          // 才发占位，冷启动时用户白等一个 R2 往返才看到「正在思考」。
+          const sendActionPromise = tgApi('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
+          const pendingMsgPromise = tgApi('sendMessage', {
+            chat_id: chatId,
+            text: "⏳ _正在思考并生成内容，请稍候..._",
+            parse_mode: "Markdown",
+            ...replyExtra
+          }).then(async res => {
+            if (res.ok) {
+              const data = await res.json();
+              return data.result?.message_id;
+            }
+            return null;
+          }).catch(() => null);
+
           // 三个互不依赖的状态读取并行（模型选择 / Agent 开关 / 会话历史），
           // 冷缓存时省掉两个串行 R2 往返，直接反映到首字延迟上
           const [storedModel, useAgent, baseHistory] = await Promise.all([
@@ -922,20 +939,6 @@ export async function handleTgWebhook(request, env, ctx) {
           const history = resumeState
             ? baseHistory
             : tgTrimHistory(baseHistory.concat([{ role: "user", content: multimodalContent || userText }]), env);
-
-          const sendActionPromise = tgApi('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
-          const pendingMsgPromise = tgApi('sendMessage', {
-            chat_id: chatId,
-            text: "⏳ _正在思考并生成内容，请稍候..._",
-            parse_mode: "Markdown",
-            ...replyExtra
-          }).then(async res => {
-            if (res.ok) {
-              const data = await res.json();
-              return data.result?.message_id;
-            }
-            return null;
-          }).catch(() => null);
 
           // v7.47.0：占位消息与 typing 的网络往返期间并行预热 Agent 第二批 R2 读取
           // （记忆快照 / 知识库注册表 / 人格 / 进化配置），把冷读延迟藏进网络等待里。
