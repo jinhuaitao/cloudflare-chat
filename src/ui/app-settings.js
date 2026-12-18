@@ -140,6 +140,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
         return;
       }
       downloadTextFile(settingsSafeFileName(s.title) + '.md', buildSessionMarkdown(s), 'text/markdown;charset=utf-8');
+      showToast('已导出当前对话 (.md)');
     });
   }
   const exportAllBtn = document.getElementById('exportAllBtn');
@@ -155,8 +156,105 @@ export default `  const settingsModal = document.getElementById('settingsModal')
         sessions: sessions,
       };
       downloadTextFile('cloudflare-chat-sessions-' + settingsFileStamp() + '.json', JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+      showToast('已导出全部对话 (.json)');
     });
   }
+
+  // ===== 导入对话：补齐「导出全部 (.json)」的另一半 =====
+  // 兼容导出格式 { sessions: [...] } 与纯会话数组；逐条校验字段并夹取上限，
+  // 坏文件不会把 localStorage 撑爆或把页面写坏；id 冲突时重新生成，不覆盖现有会话。
+  const importSessionsBtn = document.getElementById('importSessionsBtn');
+  const importSessionsInput = document.getElementById('importSessionsInput');
+  const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+
+  function normalizeImportedSession(raw, usedIds) {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawMsgs = Array.isArray(raw.messages) ? raw.messages : [];
+    const msgs = [];
+    for (let i = 0; i < rawMsgs.length && msgs.length < MAX_STORE_MSGS; i++) {
+      const m = rawMsgs[i];
+      if (!m || typeof m !== 'object') continue;
+      const role = m.role === 'assistant' ? 'assistant' : (m.role === 'user' ? 'user' : '');
+      if (!role) continue;
+      const content = typeof m.content === 'string' ? m.content : String(m.content == null ? '' : m.content);
+      if (!content) continue;
+      const item = { role: role, content: content };
+      if (typeof m.t === 'number' && isFinite(m.t)) item.t = m.t;
+      if (role === 'assistant' && typeof m.personaTrace === 'string' && m.personaTrace) item.personaTrace = m.personaTrace;
+      if (role === 'assistant' && m.personaDetail && typeof m.personaDetail === 'object') item.personaDetail = m.personaDetail;
+      msgs.push(item);
+    }
+    if (!msgs.length) return null;
+    let id = typeof raw.id === 'string' && raw.id ? raw.id.slice(0, 80) : '';
+    if (!id || usedIds[id]) {
+      do {
+        id = 'session_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      } while (usedIds[id]);
+    }
+    usedIds[id] = true;
+    const title = (typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : '导入的对话').slice(0, 60);
+    const session = { id: id, title: title, messages: msgs };
+    if (typeof raw.model === 'string' && raw.model) session.model = raw.model;
+    return session;
+  }
+
+  async function importSessionsFromFile(file) {
+    if (!file) return;
+    if (file.size > IMPORT_MAX_BYTES) {
+      showAlert('文件过大（超过 5 MB），无法导入。请确认选择的是本应用「导出全部 (.json)」生成的会话文件。');
+      return;
+    }
+    let text = '';
+    try {
+      text = await file.text();
+    } catch (e) {
+      showAlert('读取文件失败：' + (e && e.message ? e.message : String(e)));
+      return;
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch (e) {
+      showAlert('导入失败：文件不是有效的 JSON，请选择本应用「导出全部 (.json)」生成的文件。');
+      return;
+    }
+    const rawList = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.sessions) ? parsed.sessions : null);
+    if (!rawList) {
+      showAlert('导入失败：文件里没有找到会话列表（sessions 字段）。');
+      return;
+    }
+    const usedIds = {};
+    sessions.forEach(function (s) { if (s && s.id) usedIds[s.id] = true; });
+    const imported = [];
+    let skipped = 0;
+    for (let i = 0; i < rawList.length && imported.length < MAX_SESSIONS; i++) {
+      const s = normalizeImportedSession(rawList[i], usedIds);
+      if (s) imported.push(s);
+      else skipped++;
+    }
+    if (!imported.length) {
+      showAlert('导入失败：文件中的对话都没有有效消息。');
+      return;
+    }
+    // 新导入的排在最前，总数仍受会话上限约束（超出时裁掉最旧的）
+    sessions = imported.concat(sessions).slice(0, MAX_SESSIONS);
+    saveSessions();
+    renderSessionList();
+    if (settingsModal.classList.contains('active')) closeSettingsBtn.click();
+    if (imported[0]) switchSession(imported[0].id);
+    showToast('已导入 ' + imported.length + ' 个对话' + (skipped > 0 ? '（跳过 ' + skipped + ' 条无效记录）' : ''));
+  }
+
+  if (importSessionsBtn && importSessionsInput) {
+    importSessionsBtn.addEventListener('click', function () {
+      importSessionsInput.value = '';
+      importSessionsInput.click();
+    });
+    importSessionsInput.addEventListener('change', function () {
+      const f = importSessionsInput.files && importSessionsInput.files[0];
+      importSessionsInput.value = '';
+      if (f) importSessionsFromFile(f);
+    });
+  }
+
   const clearAllSessionsBtn = document.getElementById('clearAllSessionsBtn');
   if (clearAllSessionsBtn) {
     clearAllSessionsBtn.addEventListener('click', async function () {
@@ -172,7 +270,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       sessions = [];
       try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
       createNewSession();
-      showAlert('已清空本机保存的对话记录。');
+      showToast('已清空本机保存的对话记录');
     });
   }
 
@@ -367,7 +465,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       const data = await res.json();
       if (!data || !data.ok || !Array.isArray(data.messages) || data.messages.length === 0) {
         if (switchNow) {
-          alert((data && data.message) || '当前暂无微信端聊天记录，请先在手机微信 ClawBot 中发送一条消息。');
+          showAlert((data && data.message) || '当前暂无微信端聊天记录，请先在手机微信 ClawBot 中发送一条消息。', '暂无记录');
         }
         return false;
       }
@@ -663,8 +761,9 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       const data = await res.json();
       if (res.ok && data && data.ok) {
         wxTestSendBtn.textContent = '✅ 已送达微信';
+        showToast('已送达微信');
       } else {
-        alert('发送失败：' + ((data && data.error) || '请先在手机微信向 ClawBot 发送任意一句话激活会话'));
+        showAlert('发送失败：' + ((data && data.error) || '请先在手机微信向 ClawBot 发送任意一句话激活会话'), '发送失败');
         wxTestSendBtn.textContent = '⚠️ 失败';
       }
       await refreshWxStatus(true);

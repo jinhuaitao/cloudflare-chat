@@ -119,6 +119,8 @@ export default `  <style>
     .app-container {
       display: flex;
       height: 100dvh;
+      /* 移动端键盘弹出时由 visualViewport 同步真实可视高度，避免输入框被键盘遮住 */
+      height: var(--app-height, 100dvh);
       width: 100%;
       overflow: hidden;
       background: var(--bg);
@@ -344,6 +346,17 @@ export default `  <style>
       flex-shrink: 0;
     }
     .menu-toggle:hover { background: var(--hover); color: var(--text); }
+
+    /* 移动端头部「新对话」快捷按钮：窄屏下侧栏收起，少一步开侧栏 */
+    .header-new-chat {
+      display: none;
+      border: 1px solid transparent; border-radius: 10px;
+      background: transparent; color: var(--text-2);
+      padding: 6px 9px; cursor: pointer;
+      transition: background .12s ease, color .12s ease;
+      flex-shrink: 0;
+    }
+    .header-new-chat:hover { background: var(--hover); color: var(--text); }
 
     .header-title {
       flex: 1; min-width: 0;
@@ -774,6 +787,19 @@ export default `  <style>
     /* 进度条现在插在正文之前，补一点下间距，别和回答首行粘在一起 */
     .agent-progress { animation: speakPulse 1.6s infinite ease-in-out; margin-bottom: 10px; }
 
+    /* 失败气泡内联「重试」按钮：出错后一键重来，不必手动重新输入 */
+    .retry-inline {
+      display: inline-flex; align-items: center; gap: 6px;
+      margin-top: 10px; padding: 6px 12px;
+      border: 1px solid var(--border-strong); border-radius: 9px;
+      background: var(--panel); color: var(--text-2);
+      font-size: 12.5px; font-weight: 550; cursor: pointer;
+      transition: background .12s ease, color .12s ease, border-color .12s ease;
+    }
+    .retry-inline svg { width: 13px; height: 13px; display: block; pointer-events: none; }
+    .retry-inline:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+    .retry-inline:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
     /* ---------------- 打字指示器 ---------------- */
     .typing-indicator {
       display: inline-flex; gap: 5px; align-items: center;
@@ -1157,6 +1183,34 @@ export default `  <style>
     .modal .modal-text { margin: 0; color: var(--text-2); font-size: 13.5px; line-height: 1.6; }
     .modal .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
 
+    /* ---------------- 轻量 Toast 通知（不打断操作的结果反馈） ---------------- */
+    .toast-stack {
+      position: fixed; left: 50%;
+      bottom: calc(104px + env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      z-index: 200;
+      display: flex; flex-direction: column; align-items: center; gap: 8px;
+      width: max-content; max-width: min(92vw, 520px);
+      pointer-events: none;
+    }
+    .toast {
+      max-width: 100%;
+      padding: 9px 16px;
+      border-radius: 12px;
+      background: rgba(28, 32, 48, .92);
+      color: #fff;
+      font-size: 13px; line-height: 1.45; text-align: center;
+      box-shadow: 0 10px 30px rgba(15, 18, 32, .22);
+      opacity: 0; transform: translateY(8px);
+      transition: opacity .2s ease, transform .2s ease;
+      overflow-wrap: anywhere;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.danger { background: rgba(190, 32, 32, .94); }
+    @media (max-width: 768px) {
+      .toast-stack { bottom: calc(92px + env(safe-area-inset-bottom)); }
+    }
+
     /* ---------------- 主题切换过渡 / 动效减弱 ---------------- */
     body.theme-anim, body.theme-anim *, body.theme-anim *::before, body.theme-anim *::after {
       transition: background-color .25s ease, border-color .25s ease, color .25s ease, box-shadow .25s ease, fill .25s ease, stroke .25s ease !important;
@@ -1181,6 +1235,7 @@ export default `  <style>
       }
       .sidebar.open { transform: translateX(0); visibility: visible; }
       .menu-toggle { display: grid; padding: 7px; }
+      .header-new-chat { display: grid; padding: 7px; }
       .header { padding-left: 12px; padding-right: 16px; min-height: 58px; }
       .messages-container { padding: 4px 16px 16px; }
       .input-wrapper { padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }

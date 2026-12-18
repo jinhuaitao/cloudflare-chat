@@ -486,6 +486,7 @@ export default `  async function sendMessage() {
       if (error.name === 'AgentError') {
         tBox.innerHTML = '<span style="color: #ef4444; font-size: 14px; font-weight: 600;">' + escapeHtml(error.message) + '</span>';
         if (bubble.parentElement) bubble.parentElement.classList.add('error-msg');
+        offerRetry(bubble, { regen: true });
       } else if (error.name === 'AbortError') {
         const interruptNote = '<br><br><span style="color: var(--text-secondary); font-size: 13px; font-weight: 500;">(🛑 生成已手动中止)</span>';
         tBox.innerHTML = safeHtml(aiContent || '已中止') + interruptNote;
@@ -517,10 +518,12 @@ export default `  async function sendMessage() {
             ensureMessageActions(bubble);
           }
           if (rWrap && reasoningContent && rWrap.parentNode) rWrap.parentNode.removeChild(rWrap);
+          offerRetry(bubble, { regen: true });
         } else {
           tBox.innerText = '通信断开: ' + error.message; 
           if (bubble.parentElement) bubble.parentElement.classList.add('error-msg');
           if (sessions.indexOf(reqSession) !== -1) reqSession.messages.pop(); 
+          offerRetry(bubble, { text: text });
         }
       }
       saveSessions();
@@ -532,6 +535,7 @@ export default `  async function sendMessage() {
         if (tb && tb.querySelector('.typing-indicator')) {
           tb.innerHTML = '<span style="color:#ef4444;font-size:14px;font-weight:600;">连接中断，未收到回复，请重试</span>';
           if (bubble.parentElement) bubble.parentElement.classList.add('error-msg');
+          offerRetry(bubble, { text: text });
         }
       } catch (e) {}
       if (currentAbortController === localAbortController) {
@@ -560,6 +564,35 @@ export default `  async function sendMessage() {
         }
       }
     }
+  }
+
+  // 给失败的回复气泡挂一个「重试」按钮：
+  //   { regen: true } —— 用户提问还在会话里（Agent 报错 / 已生成部分内容），走「重新生成」；
+  //   { text: '...' } —— 用户提问已被回滚（连接中断且无内容），把原文填回输入框重新发送。
+  // 点击后先移除旧错误气泡，避免界面上留下一条重复的失败记录。
+  function offerRetry(bubble, opts) {
+    if (!bubble || !bubble.parentNode) return;
+    const row = bubble.parentElement;
+    const old = bubble.querySelector('.retry-inline');
+    if (old) old.remove();
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'retry-inline';
+    btn.innerHTML = REGEN_ICON + '<span>重试</span>';
+    btn.addEventListener('click', function () {
+      if (isCurrentlyStreaming || !isCurrentActiveSession()) return;
+      if (row && row.parentNode) row.parentNode.removeChild(row);
+      if (opts && opts.regen) {
+        regenerate();
+      } else if (opts && opts.text) {
+        userInput.value = opts.text;
+        userInput.dispatchEvent(new Event('input'));
+        sendMessage();
+      } else {
+        regenerate();
+      }
+    });
+    bubble.appendChild(btn);
   }
 
   sendBtn.addEventListener('click', () => {

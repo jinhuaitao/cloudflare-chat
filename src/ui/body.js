@@ -78,13 +78,15 @@ export default `</head>
             <div class="settings-pane-desc">对话记录只保存在本机浏览器，不会上传；更换设备前可先导出备份</div>
           </div>
           <div class="settings-field">
-            <div class="settings-label">导出与清理</div>
+            <div class="settings-label">导出 / 导入与清理</div>
             <div class="settings-btn-row">
               <button type="button" id="exportCurrentBtn" class="btn">导出当前对话 (.md)</button>
               <button type="button" id="exportAllBtn" class="btn">导出全部 (.json)</button>
+              <button type="button" id="importSessionsBtn" class="btn">导入对话 (.json)</button>
+              <input type="file" id="importSessionsInput" accept=".json,application/json" hidden>
               <button type="button" id="clearAllSessionsBtn" class="btn danger">清空本地对话</button>
             </div>
-            <div class="settings-hint">「清空本地对话」会删除本机浏览器里保存的全部会话，建议先导出备份。</div>
+            <div class="settings-hint">「导出全部」生成的文件可用于备份或迁移到其它设备，「导入对话」会把它合并进本机会话列表（不会覆盖现有对话）；「清空本地对话」会删除本机保存的全部会话，建议先导出备份。</div>
           </div>
         </div>
         <div class="settings-pane" id="settingsPaneAccess" role="tabpanel" aria-labelledby="settingsTabAccess" data-settings-pane="access">
@@ -272,6 +274,9 @@ export default `</head>
           <div class="status-dot" id="statusDot"></div>
           <span id="headerTitle">AI 核心处理中枢</span>
         </div>
+        <button class="header-new-chat" id="headerNewChatBtn" type="button" aria-label="发起新对话" title="发起新对话">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        </button>
       </div>
     </div>
 

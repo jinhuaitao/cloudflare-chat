@@ -33,6 +33,7 @@ export default `  function sessionMatchesQuery(session, q) {
         if (next && next !== session.title) {
           session.title = next;
           saveSessions();
+          showToast('已重命名对话');
         }
       }
       renderSessionList();

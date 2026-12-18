@@ -143,6 +143,33 @@ export default `  // ===== 通用弹窗：替掉浏览器原生 confirm() / aler
     return openDialog({ title: title || '提示', message: message });
   }
 
+  // ===== 轻量 Toast 通知：不打断操作的结果反馈（导出成功、导入完成、重命名等） =====
+  // 与 showAlert 的分工：需要用户确认/知悉的重要信息走弹窗；操作已成功的顺带提示走 toast。
+  let toastStack = null;
+  function showToast(message, opts) {
+    const text = String(message == null ? '' : message);
+    if (!text) return;
+    if (!toastStack || !toastStack.isConnected) {
+      toastStack = document.createElement('div');
+      toastStack.className = 'toast-stack';
+      toastStack.setAttribute('role', 'status');
+      toastStack.setAttribute('aria-live', 'polite');
+      document.body.appendChild(toastStack);
+    }
+    const el = document.createElement('div');
+    el.className = 'toast' + (opts && opts.danger ? ' danger' : '');
+    el.textContent = text;
+    toastStack.appendChild(el);
+    // 最多同时保留 3 条，避免连续操作时糊满屏幕
+    while (toastStack.children.length > 3) toastStack.removeChild(toastStack.firstChild);
+    requestAnimationFrame(function () { el.classList.add('show'); });
+    const ttl = opts && opts.duration ? opts.duration : 2600;
+    setTimeout(function () {
+      el.classList.remove('show');
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 240);
+    }, ttl);
+  }
+
   async function deleteSession(e, id) {
     e.stopPropagation();
     if (!(await askConfirm('确认删除这个对话吗？删除后无法恢复。'))) return;

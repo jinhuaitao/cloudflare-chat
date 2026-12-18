@@ -295,3 +295,52 @@ test('移动端回复完成后自动收起软键盘，桌面端保持聚焦输�
   assert.equal(inline.includes('if (isCurrentActiveSession()) userInput.focus();'), false,
     '回复收尾不应无条件聚焦输入框（移动端会顶起软键盘）');
 });
+
+test('对话导入与轻量 Toast 通知已接线，前端不再调用原生 alert', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  // 导入入口：按钮 + 隐藏文件选择器 + 事件接线
+  assert.ok(HTML_CONTENT.includes('id="importSessionsBtn"'), '缺少导入对话按钮');
+  assert.ok(HTML_CONTENT.includes('id="importSessionsInput"'), '缺少导入文件选择器');
+  assert.ok(HTML_CONTENT.includes('accept=".json,application/json"'), '文件选择器未限制 JSON');
+  assert.ok(inline.includes('function importSessionsFromFile'), '缺少导入解析逻辑');
+  assert.ok(inline.includes('function normalizeImportedSession'), '缺少导入会话字段校验');
+  assert.ok(inline.includes('Array.isArray(parsed.sessions)'), '未兼容导出格式 { sessions: [...] }');
+  assert.ok(inline.includes('IMPORT_MAX_BYTES'), '缺少导入文件大小上限');
+  assert.ok(inline.includes('imported.concat(sessions).slice(0, MAX_SESSIONS)'), '导入未合并进现有会话或未受上限约束');
+  // 轻量 Toast：导出 / 导入 / 清空 / 重命名等成功反馈
+  assert.ok(inline.includes('function showToast'), '缺少 Toast 通知函数');
+  assert.ok(HTML_CONTENT.includes('.toast-stack'), '缺少 Toast 容器样式');
+  assert.ok(HTML_CONTENT.includes('.toast.show'), '缺少 Toast 显示态样式');
+  assert.ok(inline.includes("showToast('已导出全部对话 (.json)')"), '导出成功缺少反馈');
+  assert.ok(inline.includes("showToast('已重命名对话')"), '重命名成功缺少反馈');
+  // 原生 alert 已全部替换为应用内弹窗（注释里的「alert()」说明不算调用）
+  assert.equal(/(^|[^A-Za-z_])alert\(['"(]/.test(inline), false, '前端仍存在原生 alert() 调用');
+});
+
+test('失败消息提供内联重试按钮（Agent 报错 / 断线 / 部分内容三条路径）', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.ok(inline.includes('function offerRetry'), '缺少失败重试逻辑');
+  assert.ok(HTML_CONTENT.includes('.retry-inline {'), '缺少内联重试按钮样式');
+  assert.ok(inline.includes("btn.innerHTML = REGEN_ICON + '<span>重试</span>'"), '重试按钮未复用重新生成图标');
+  // 三条失败路径都要挂重试：有未消费提问走 regenerate，提问已回滚则用原文重发
+  assert.ok(inline.includes('offerRetry(bubble, { regen: true })'), 'Agent 报错 / 部分内容中断未提供重试');
+  assert.ok(inline.includes('offerRetry(bubble, { text: text })'), '连接中断且无内容时未提供重试');
+  assert.ok(inline.includes('regenerate()'), '重试未复用重新生成流程');
+  assert.ok(inline.includes('userInput.dispatchEvent(new Event(\'input\'));'), '重试未把原文填回输入框');
+});
+
+test('移动端视口适配、头部新对话按钮与「/」聚焦快捷键已接线', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  // visualViewport 同步真实可视高度，修复 iOS 键盘弹出遮挡输入框
+  assert.ok(inline.includes('function syncAppHeight'), '缺少可视高度同步函数');
+  assert.ok(inline.includes('window.visualViewport'), '未监听 visualViewport');
+  assert.ok(inline.includes('--app-height'), '未写入 --app-height 变量');
+  assert.ok(HTML_CONTENT.includes('height: var(--app-height, 100dvh)'), '布局未使用 --app-height');
+  // 移动端头部快捷新对话
+  assert.ok(HTML_CONTENT.includes('id="headerNewChatBtn"'), '缺少头部新对话按钮');
+  assert.ok(HTML_CONTENT.includes('.header-new-chat'), '缺少头部新对话按钮样式');
+  assert.ok(inline.includes("headerNewChatBtn.addEventListener('click', () => createNewSession())"), '头部新对话按钮未接线');
+  // 「/」聚焦输入框（非输入态时生效）
+  assert.ok(inline.includes("e.key === '/'"), '缺少「/」聚焦输入框快捷键');
+  assert.ok(inline.includes("tag !== 'textarea'"), '快捷键未排除输入控件');
+});

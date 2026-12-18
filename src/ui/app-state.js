@@ -150,6 +150,22 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
     return true;
   }
 
+  // 移动端键盘适配：iOS Safari 弹出软键盘时只缩小 visualViewport，100dvh 不变，
+  // 输入框会被键盘遮住。把真实可视高度写进 --app-height，布局随键盘实时伸缩。
+  function syncAppHeight() {
+    try {
+      const vv = window.visualViewport;
+      const h = (vv && vv.height) || window.innerHeight;
+      if (h > 0) document.documentElement.style.setProperty('--app-height', Math.round(h) + 'px');
+    } catch (e) {}
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncAppHeight);
+  }
+  window.addEventListener('resize', syncAppHeight);
+  window.addEventListener('orientationchange', syncAppHeight);
+  syncAppHeight();
+
   function init() {
     updateHeaderDisplay();
     if (sessions.length === 0) createNewSession();
@@ -177,6 +193,8 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
   }
   menuToggle.addEventListener('click', () => setSidebarOpen(!sidebar.classList.contains('open')));
   sidebarOverlay.addEventListener('click', () => setSidebarOpen(false));
+  const headerNewChatBtn = document.getElementById('headerNewChatBtn');
+  if (headerNewChatBtn) headerNewChatBtn.addEventListener('click', () => createNewSession());
   window.matchMedia('(max-width: 768px)').addEventListener('change', () => setSidebarOpen(false));
   document.addEventListener('keydown', (e) => {
     const modalOpen = !!document.querySelector('.settings-modal-overlay.active, .modal-mask');
@@ -198,6 +216,15 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
       if (sessionSearchInput) {
         sessionSearchInput.focus();
         try { sessionSearchInput.select(); } catch (err) {}
+      }
+    }
+    // 「/」快速聚焦输入框（不在输入控件内、无修饰键、无弹窗时生效）
+    if (e.key === '/' && !modalOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const ae = document.activeElement;
+      const tag = ae && ae.tagName ? ae.tagName.toLowerCase() : '';
+      if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !(ae && ae.isContentEditable)) {
+        e.preventDefault();
+        userInput.focus();
       }
     }
   });
