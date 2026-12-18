@@ -242,3 +242,35 @@ test('v7.48.0：知识库筛选与正文预览、Markdown 链接安全已接线'
   assert.ok(HTML_CONTENT.includes('.kb-preview-body'), '缺少正文预览样式');
   assert.ok(HTML_CONTENT.includes('.kb-preview-truncated'), '缺少截断提示样式');
 });
+
+test('v7.50.0：设置弹窗改为左侧分类导航，微信 ClawBot 通道并入设置', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  // 左侧分类导航与五个分类面板一一对应
+  for (const tab of ['general', 'appearance', 'data', 'access', 'wechat']) {
+    assert.ok(HTML_CONTENT.includes('data-settings-tab="' + tab + '"'), '缺少设置分类导航项：' + tab);
+    assert.ok(HTML_CONTENT.includes('data-settings-pane="' + tab + '"'), '缺少设置分类面板：' + tab);
+  }
+  assert.ok(HTML_CONTENT.includes('role="tablist"'), '左侧分类导航缺少 tablist 语义');
+  assert.ok(HTML_CONTENT.includes('role="tabpanel"'), '设置面板缺少 tabpanel 语义');
+  assert.ok(inline.includes('function switchSettingsTab'), '缺少设置分类切换逻辑');
+  assert.ok(inline.includes('function openWxTab'), '缺少切到微信分类时的门禁逻辑');
+  assert.ok(inline.includes("tab === 'wechat'"), '切换分类时未联动微信通道');
+  assert.ok(inline.includes("openSettings('general')"), '设置入口未默认打开通用分类');
+  // 微信通道不再是独立弹窗或侧栏按钮，而是设置弹窗内的一个面板
+  assert.equal(HTML_CONTENT.includes('id="wxModal"'), false, '微信通道不应再是独立弹窗');
+  assert.equal(HTML_CONTENT.includes('id="wxModalToggle"'), false, '侧栏不应再保留独立微信弹窗按钮');
+  assert.ok(HTML_CONTENT.includes('id="settingsPaneWechat"'), '缺少微信通道设置面板');
+  const paneStart = HTML_CONTENT.indexOf('id="settingsPaneWechat"');
+  const paneEnd = HTML_CONTENT.indexOf('id="kbModal"');
+  const pane = HTML_CONTENT.slice(paneStart, paneEnd);
+  for (const id of ['wxAuthStep', 'wxMainStep', 'wxAdminTokenInput', 'wxStatusBox', 'wxGetQrBtn', 'wxLivePollToggle', 'wxDiagBox']) {
+    assert.ok(pane.includes('id="' + id + '"'), '微信通道面板内缺少 #' + id);
+  }
+  // 在线角标保留在分类导航项与侧栏设置按钮上
+  assert.ok(HTML_CONTENT.includes('id="wxOnlineBadge"'), '缺少微信在线角标');
+  assert.ok(HTML_CONTENT.includes('id="settingsOnlineBadge"'), '缺少侧栏设置按钮在线角标');
+  assert.ok(inline.includes('function setWxOnlineIndicator'), '缺少在线角标同步函数');
+  // 样式接线
+  assert.ok(HTML_CONTENT.includes('.settings-nav {'), '缺少左侧分类导航样式');
+  assert.ok(HTML_CONTENT.includes('.settings-pane.active'), '缺少设置面板切换样式');
+});

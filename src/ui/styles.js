@@ -1065,6 +1065,62 @@ export default `  <style>
     }
     .settings-btn:hover { filter: brightness(1.06); }
 
+    /* ---------------- 设置弹窗：左侧分类导航 + 右侧面板 ---------------- */
+    #settingsModal .settings-box {
+      max-width: 680px;
+      padding: 0;
+      overflow: hidden;
+      height: min(600px, calc(100dvh - 48px));
+      display: flex;
+      flex-direction: column;
+    }
+    .settings-shell { display: flex; flex: 1; min-height: 0; }
+    .settings-nav {
+      width: 178px; flex: none;
+      padding: 22px 12px 16px;
+      background: var(--bg-soft);
+      border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 4px;
+      overflow-y: auto;
+    }
+    .settings-nav-title {
+      padding: 0 10px 14px;
+      font-size: 17px; font-weight: 650; letter-spacing: -.3px;
+    }
+    .settings-nav-item {
+      display: flex; align-items: center; gap: 8px;
+      width: 100%; padding: 9px 10px;
+      border: 0; border-radius: 10px;
+      background: transparent; color: var(--text-2);
+      font-size: 13px; font-weight: 550; text-align: left;
+      cursor: pointer; position: relative;
+      transition: background .12s ease, color .12s ease;
+    }
+    .settings-nav-item:hover { background: var(--hover); color: var(--text); }
+    .settings-nav-item.active { background: var(--accent-soft); color: var(--accent); }
+    .settings-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .settings-nav-icon { width: 18px; text-align: center; flex: none; font-size: 14px; }
+    .settings-nav-badge {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: #10b981; margin-left: auto; flex: none;
+      box-shadow: 0 0 0 2px var(--bg-soft);
+    }
+    .settings-content { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .settings-pane {
+      display: none; flex: 1; min-height: 0;
+      overflow-y: auto; overscroll-behavior: contain;
+      padding: 24px 26px 10px;
+    }
+    .settings-pane.active { display: block; }
+    .settings-pane-head { margin-bottom: 20px; }
+    .settings-pane-title { font-size: 16px; font-weight: 650; letter-spacing: -.2px; }
+    .settings-pane-desc { margin-top: 4px; font-size: 12px; color: var(--muted); line-height: 1.55; }
+    #settingsModal .settings-footer {
+      flex: none; margin-top: 0;
+      padding: 12px 26px 18px;
+      border-top: 1px solid var(--border);
+    }
+
     /* ---------------- 通用按钮 / 确认弹窗 ---------------- */
     .btn {
       border: 1px solid var(--border-strong);
@@ -1145,6 +1201,18 @@ export default `  <style>
       .delete-btn { opacity: 1; }
       .settings-modal-overlay, .modal-mask { padding: 16px; }
       .settings-box { padding: 22px; max-height: calc(100dvh - 32px); }
+      #settingsModal .settings-box { padding: 0; max-width: 100%; height: calc(100dvh - 32px); }
+      .settings-shell { flex-direction: column; }
+      .settings-nav {
+        width: auto; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px;
+        padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--border);
+        overflow: visible;
+      }
+      .settings-nav-title { display: none; }
+      .settings-nav-item { width: auto; white-space: nowrap; padding: 8px 12px; }
+      .settings-nav-badge { margin-left: 2px; }
+      .settings-pane { padding: 18px 18px 8px; }
+      #settingsModal .settings-footer { padding: 10px 18px 16px; }
       .settings-input, .settings-select { font-size: 16px; }
       .session-search, .kb-search-input, .session-rename-input { font-size: 16px; }
     }

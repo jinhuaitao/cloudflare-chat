@@ -18,137 +18,179 @@ export default `</head>
 
 <div class="settings-modal-overlay" id="settingsModal">
   <div class="settings-box" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1">
-    <h3 id="settingsTitle">偏好设置</h3>
-    <div class="settings-field">
-      <label class="settings-label" for="defaultModelSetting">新对话默认模型</label>
-      <select id="defaultModelSetting" class="settings-select">
-        {{MODEL_OPTIONS}}
-      </select>
-    </div>
-    <div class="settings-field">
-      <label class="settings-label" for="themeSetting">外观主题</label>
-      <select id="themeSetting" class="settings-select">
-        <option value="auto">跟随系统</option>
-        <option value="light">浅色</option>
-        <option value="dark">深色</option>
-      </select>
-    </div>
-    <div class="settings-field">
-      <label class="settings-label" for="sendKeySetting">发送方式</label>
-      <select id="sendKeySetting" class="settings-select">
-        <option value="enter">Enter 发送，Shift + Enter 换行</option>
-        <option value="ctrl">Ctrl / ⌘ + Enter 发送，Enter 换行</option>
-      </select>
-    </div>
-    <div class="settings-field">
-      <label class="settings-label" for="accessTokenSetting">访问口令</label>
-      <input type="password" id="accessTokenSetting" class="settings-input" placeholder="留空则不发送校验头" autocomplete="off">
-      <div class="settings-hint">仅当服务端配置了 ACCESS_PASSWORD 时才需要填写，需与之一致。口令只保存在本机浏览器，不会上传。</div>
-    </div>
-    <div class="settings-field">
-      <div class="settings-label">对话数据</div>
-      <div class="settings-btn-row">
-        <button type="button" id="exportCurrentBtn" class="btn">导出当前对话 (.md)</button>
-        <button type="button" id="exportAllBtn" class="btn">导出全部 (.json)</button>
-        <button type="button" id="clearAllSessionsBtn" class="btn danger">清空本地对话</button>
-      </div>
-      <div class="settings-hint">对话记录只保存在本机浏览器，不会上传；更换设备前可先导出备份。</div>
-    </div>
-    <div class="settings-actions">
-      <button id="closeSettingsBtn" class="settings-btn">保存并关闭</button>
-    </div>
-  </div>
-</div>
-
-<div class="settings-modal-overlay" id="wxModal">
-  <div class="settings-box" role="dialog" aria-modal="true" aria-labelledby="wxTitle" tabindex="-1" style="max-width:480px;">
-    <h3 id="wxTitle">微信 ClawBot 通道管理</h3>
-
-    <!-- 第一步：密码验证门禁页（未通过密码验证前仅显示此页，不显示微信绑定页面） -->
-    <div id="wxAuthStep">
-      <div style="text-align:center;padding:10px 6px 14px;">
-        <div style="font-size:34px;line-height:1;margin-bottom:10px;">🔒</div>
-        <div style="font-size:15px;font-weight:600;margin-bottom:6px;">请先验证管理员密码</div>
-        <div style="font-size:12px;color:var(--text-sub);line-height:1.6;">
-          为防止公开网址被他人恶意扫码盗绑，必须先通过管理员密码（WX_ADMIN_SECRET 或 ACCESS_PASSWORD）验证后，才能进入微信绑定与管理页面。
-        </div>
-      </div>
-      <div class="settings-field">
-        <label class="settings-label" for="wxAdminTokenInput">🔑 管理员密码 (WX_ADMIN_SECRET 或 ACCESS_PASSWORD)</label>
-        <input type="password" id="wxAdminTokenInput" class="settings-input" placeholder="请输入管理员密码（按回车或点击下方按钮验证）" autocomplete="off">
-        <div id="wxAuthErrorBox" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.5;background:rgba(239,68,68,0.1);color:#ef4444;border:1px solid rgba(239,68,68,0.25);"></div>
-      </div>
-      <div class="settings-actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
-        <button type="button" id="closeWxAuthBtn" class="btn">关闭</button>
-        <button type="button" id="wxVerifyAdminBtn" class="settings-btn" style="width:auto;padding:10px 20px;">🔓 验证并进入绑定页面</button>
-      </div>
-    </div>
-
-    <!-- 第二步：密码验证通过后才出现的微信绑定与控制页面 -->
-    <div id="wxMainStep" style="display:none;">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding:6px 10px;border-radius:8px;background:var(--bg-soft);border:1px solid var(--border);font-size:12px;">
-        <span style="color:#10b981;font-weight:600;">🔓 密码验证已通过</span>
-        <button type="button" id="wxLockBtn" class="btn" style="padding:3px 8px;font-size:11px;">🔒 退出并重新锁定</button>
-      </div>
-      <div class="settings-field">
-        <div id="wxStatusBox" style="font-size:13px;line-height:1.65;padding:10px 12px;border-radius:10px;background:var(--bg-soft);border:1px solid var(--border);">
-          正在读取微信 ClawBot 通道绑定状态…
-        </div>
-      </div>
-      <div class="settings-field" id="wxQrArea" style="display:none;text-align:center;">
-        <div style="margin:6px 0 8px;font-size:13px;font-weight:600;" id="wxQrStatusText">请使用手机微信扫描下方二维码确认连接</div>
-        <div id="wxQrLinkWrap" style="margin:8px auto;padding:12px;background:#fff;border-radius:12px;display:inline-block;border:1px solid var(--border);">
-          <img id="wxQrImg" alt="微信 ClawBot 扫码绑定" style="width:190px;height:190px;display:block;" />
-        </div>
-        <div id="wxVerifyCodeArea" style="display:none;margin:8px auto;max-width:260px;">
-          <div style="font-size:12px;margin-bottom:4px;color:var(--brand-color);">📱 手机微信要求输入数字配对码：</div>
-          <div style="display:flex;gap:6px;">
-            <input type="text" id="wxVerifyCodeInput" class="settings-input" placeholder="输入手机上的配对码" style="flex:1;text-align:center;">
-            <button type="button" id="wxVerifyCodeBtn" class="btn">提交</button>
+    <div class="settings-shell">
+      <aside class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
+        <div class="settings-nav-title" id="settingsTitle">设置</div>
+        <button type="button" class="settings-nav-item active" id="settingsTabGeneral" role="tab" data-settings-tab="general" aria-controls="settingsPaneGeneral" aria-selected="true">
+          <span class="settings-nav-icon" aria-hidden="true">⚙️</span><span>通用</span>
+        </button>
+        <button type="button" class="settings-nav-item" id="settingsTabAppearance" role="tab" data-settings-tab="appearance" aria-controls="settingsPaneAppearance" aria-selected="false" tabindex="-1">
+          <span class="settings-nav-icon" aria-hidden="true">🎨</span><span>外观</span>
+        </button>
+        <button type="button" class="settings-nav-item" id="settingsTabData" role="tab" data-settings-tab="data" aria-controls="settingsPaneData" aria-selected="false" tabindex="-1">
+          <span class="settings-nav-icon" aria-hidden="true">💾</span><span>对话数据</span>
+        </button>
+        <button type="button" class="settings-nav-item" id="settingsTabAccess" role="tab" data-settings-tab="access" aria-controls="settingsPaneAccess" aria-selected="false" tabindex="-1">
+          <span class="settings-nav-icon" aria-hidden="true">🔐</span><span>访问口令</span>
+        </button>
+        <button type="button" class="settings-nav-item" id="settingsTabWechat" role="tab" data-settings-tab="wechat" aria-controls="settingsPaneWechat" aria-selected="false" tabindex="-1">
+          <span class="settings-nav-icon" aria-hidden="true">🟢</span><span>微信 ClawBot</span>
+          <span id="wxOnlineBadge" class="settings-nav-badge" title="微信通道在线" style="display:none;"></span>
+        </button>
+      </aside>
+      <div class="settings-content">
+        <div class="settings-pane active" id="settingsPaneGeneral" role="tabpanel" aria-labelledby="settingsTabGeneral" data-settings-pane="general">
+          <div class="settings-pane-head">
+            <div class="settings-pane-title">通用</div>
+            <div class="settings-pane-desc">新对话的默认模型与输入发送方式</div>
+          </div>
+          <div class="settings-field">
+            <label class="settings-label" for="defaultModelSetting">新对话默认模型</label>
+            <select id="defaultModelSetting" class="settings-select">
+              {{MODEL_OPTIONS}}
+            </select>
+          </div>
+          <div class="settings-field">
+            <label class="settings-label" for="sendKeySetting">发送方式</label>
+            <select id="sendKeySetting" class="settings-select">
+              <option value="enter">Enter 发送，Shift + Enter 换行</option>
+              <option value="ctrl">Ctrl / ⌘ + Enter 发送，Enter 换行</option>
+            </select>
           </div>
         </div>
-        <div style="margin-top:6px;font-size:12px;">
-          <a id="wxQrDirectLink" href="#" target="_blank" rel="noopener noreferrer" style="color:var(--brand-color);text-decoration:underline;">或点击此处在新标签页打开官方扫码页</a>
+        <div class="settings-pane" id="settingsPaneAppearance" role="tabpanel" aria-labelledby="settingsTabAppearance" data-settings-pane="appearance">
+          <div class="settings-pane-head">
+            <div class="settings-pane-title">外观</div>
+            <div class="settings-pane-desc">主题跟随系统或手动切换，立即生效</div>
+          </div>
+          <div class="settings-field">
+            <label class="settings-label" for="themeSetting">外观主题</label>
+            <select id="themeSetting" class="settings-select">
+              <option value="auto">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </div>
         </div>
-      </div>
-      <div class="settings-field">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" id="wxGetQrBtn" class="btn" style="flex:1;">📱 扫码绑定微信</button>
-          <button type="button" id="wxPollNowBtn" class="btn" title="立即向微信 iLink 强制同步最新消息">🔄 立即同步</button>
-          <button type="button" id="wxSyncChatBtn" class="btn" title="把手机微信里的对话同步到当前网页左侧会话列表">💬 同步对话到网页</button>
-          <button type="button" id="wxLogoutBtn" class="btn danger" style="display:none;">解绑</button>
+        <div class="settings-pane" id="settingsPaneData" role="tabpanel" aria-labelledby="settingsTabData" data-settings-pane="data">
+          <div class="settings-pane-head">
+            <div class="settings-pane-title">对话数据</div>
+            <div class="settings-pane-desc">对话记录只保存在本机浏览器，不会上传；更换设备前可先导出备份</div>
+          </div>
+          <div class="settings-field">
+            <div class="settings-label">导出与清理</div>
+            <div class="settings-btn-row">
+              <button type="button" id="exportCurrentBtn" class="btn">导出当前对话 (.md)</button>
+              <button type="button" id="exportAllBtn" class="btn">导出全部 (.json)</button>
+              <button type="button" id="clearAllSessionsBtn" class="btn danger">清空本地对话</button>
+            </div>
+            <div class="settings-hint">「清空本地对话」会删除本机浏览器里保存的全部会话，建议先导出备份。</div>
+          </div>
         </div>
-      </div>
-      <div class="settings-field" id="wxTestSendArea" style="display:none;margin-top:8px;">
-        <label class="settings-label" for="wxTestMsgInput">📨 从网页主动发消息到手机微信（测试连通性）</label>
-        <div style="display:flex;gap:8px;">
-          <input type="text" id="wxTestMsgInput" class="settings-input" style="flex:1;" value="🎉 微信 ClawBot 通道连通成功！直接发「菜单」查看快捷口令，或发「画 一只太空猫」试试生图吧～">
-          <button type="button" id="wxTestSendBtn" class="btn">发送测试</button>
+        <div class="settings-pane" id="settingsPaneAccess" role="tabpanel" aria-labelledby="settingsTabAccess" data-settings-pane="access">
+          <div class="settings-pane-head">
+            <div class="settings-pane-title">访问口令</div>
+            <div class="settings-pane-desc">仅在服务端配置了 ACCESS_PASSWORD 时需要填写</div>
+          </div>
+          <div class="settings-field">
+            <label class="settings-label" for="accessTokenSetting">访问口令</label>
+            <input type="password" id="accessTokenSetting" class="settings-input" placeholder="留空则不发送校验头" autocomplete="off">
+            <div class="settings-hint">需与服务端 ACCESS_PASSWORD 一致。口令只保存在本机浏览器，不会上传。</div>
+          </div>
         </div>
-        <div class="settings-hint">注：首次扫码绑定后，请先在手机微信（我 → 设置 → 插件 → ClawBot）里给机器人发任意一句话（如「你好」）以激活对话令牌。</div>
-      </div>
-      <div class="settings-field" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg-soft);border:1px solid var(--border);font-size:12px;line-height:1.6;">
-        <div style="font-weight:600;color:#10b981;">⚡ 全自动后台收发（像 Telegram 一样免配置外部监控）</div>
-        <div style="color:var(--text-sub);margin-top:2px;">扫码绑定成功后，服务端会自动启动「自接力常驻长轮询引擎」；即使直接关掉当前网页，机器人也会在云端自动接力收发微信消息，无需手动添加任何外部监控。</div>
-      </div>
-      <div class="settings-field" id="wxKeepaliveBox" style="display:none;margin-top:10px;">
-        <label class="settings-label" for="wxKeepaliveUrlInput">🔗 免开网页保活地址（可选）</label>
-        <div style="display:flex;gap:8px;">
-          <input type="text" id="wxKeepaliveUrlInput" class="settings-input" style="flex:1;font-size:11.5px;" readonly>
-          <button type="button" id="wxCopyKeepaliveBtn" class="btn">复制</button>
+        <div class="settings-pane" id="settingsPaneWechat" role="tabpanel" aria-labelledby="settingsTabWechat" data-settings-pane="wechat">
+          <div class="settings-pane-head">
+            <div class="settings-pane-title">🟢 微信 ClawBot 通道</div>
+            <div class="settings-pane-desc">扫码绑定、连接状态、消息同步与诊断（需先验证管理员密码）</div>
+          </div>
+
+          <!-- 第一步：密码验证门禁页（未通过密码验证前仅显示此页，不显示微信绑定页面） -->
+          <div id="wxAuthStep">
+            <div style="text-align:center;padding:6px 6px 12px;">
+              <div style="font-size:32px;line-height:1;margin-bottom:8px;">🔒</div>
+              <div style="font-size:14px;font-weight:600;margin-bottom:6px;">请先验证管理员密码</div>
+              <div style="font-size:12px;color:var(--text-sub);line-height:1.6;">
+                为防止公开网址被他人恶意扫码盗绑，必须先通过管理员密码（WX_ADMIN_SECRET 或 ACCESS_PASSWORD）验证后，才能进入微信绑定与管理页面。
+              </div>
+            </div>
+            <div class="settings-field">
+              <label class="settings-label" for="wxAdminTokenInput">🔑 管理员密码 (WX_ADMIN_SECRET 或 ACCESS_PASSWORD)</label>
+              <input type="password" id="wxAdminTokenInput" class="settings-input" placeholder="请输入管理员密码（按回车或点击下方按钮验证）" autocomplete="off">
+              <div id="wxAuthErrorBox" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.5;background:rgba(239,68,68,0.1);color:#ef4444;border:1px solid rgba(239,68,68,0.25);"></div>
+            </div>
+            <div class="settings-actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
+              <button type="button" id="wxVerifyAdminBtn" class="settings-btn" style="width:auto;padding:10px 20px;">🔓 验证并进入绑定页面</button>
+            </div>
+          </div>
+
+          <!-- 第二步：密码验证通过后才出现的微信绑定与控制页面 -->
+          <div id="wxMainStep" style="display:none;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding:6px 10px;border-radius:8px;background:var(--bg-soft);border:1px solid var(--border);font-size:12px;">
+              <span style="color:#10b981;font-weight:600;">🔓 密码验证已通过</span>
+              <button type="button" id="wxLockBtn" class="btn" style="padding:3px 8px;font-size:11px;">🔒 退出并重新锁定</button>
+            </div>
+            <div class="settings-field">
+              <div id="wxStatusBox" style="font-size:13px;line-height:1.65;padding:10px 12px;border-radius:10px;background:var(--bg-soft);border:1px solid var(--border);">
+                正在读取微信 ClawBot 通道绑定状态…
+              </div>
+            </div>
+            <div class="settings-field" id="wxQrArea" style="display:none;text-align:center;">
+              <div style="margin:6px 0 8px;font-size:13px;font-weight:600;" id="wxQrStatusText">请使用手机微信扫描下方二维码确认连接</div>
+              <div id="wxQrLinkWrap" style="margin:8px auto;padding:12px;background:#fff;border-radius:12px;display:inline-block;border:1px solid var(--border);">
+                <img id="wxQrImg" alt="微信 ClawBot 扫码绑定" style="width:190px;height:190px;display:block;" />
+              </div>
+              <div id="wxVerifyCodeArea" style="display:none;margin:8px auto;max-width:260px;">
+                <div style="font-size:12px;margin-bottom:4px;color:var(--brand-color);">📱 手机微信要求输入数字配对码：</div>
+                <div style="display:flex;gap:6px;">
+                  <input type="text" id="wxVerifyCodeInput" class="settings-input" placeholder="输入手机上的配对码" style="flex:1;text-align:center;">
+                  <button type="button" id="wxVerifyCodeBtn" class="btn">提交</button>
+                </div>
+              </div>
+              <div style="margin-top:6px;font-size:12px;">
+                <a id="wxQrDirectLink" href="#" target="_blank" rel="noopener noreferrer" style="color:var(--brand-color);text-decoration:underline;">或点击此处在新标签页打开官方扫码页</a>
+              </div>
+            </div>
+            <div class="settings-field">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" id="wxGetQrBtn" class="btn" style="flex:1;">📱 扫码绑定微信</button>
+                <button type="button" id="wxPollNowBtn" class="btn" title="立即向微信 iLink 强制同步最新消息">🔄 立即同步</button>
+                <button type="button" id="wxSyncChatBtn" class="btn" title="把手机微信里的对话同步到当前网页左侧会话列表">💬 同步对话到网页</button>
+                <button type="button" id="wxLogoutBtn" class="btn danger" style="display:none;">解绑</button>
+              </div>
+            </div>
+            <div class="settings-field" id="wxTestSendArea" style="display:none;margin-top:8px;">
+              <label class="settings-label" for="wxTestMsgInput">📨 从网页主动发消息到手机微信（测试连通性）</label>
+              <div style="display:flex;gap:8px;">
+                <input type="text" id="wxTestMsgInput" class="settings-input" style="flex:1;" value="🎉 微信 ClawBot 通道连通成功！直接发「菜单」查看快捷口令，或发「画 一只太空猫」试试生图吧～">
+                <button type="button" id="wxTestSendBtn" class="btn">发送测试</button>
+              </div>
+              <div class="settings-hint">注：首次扫码绑定后，请先在手机微信（我 → 设置 → 插件 → ClawBot）里给机器人发任意一句话（如「你好」）以激活对话令牌。</div>
+            </div>
+            <div class="settings-field" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg-soft);border:1px solid var(--border);font-size:12px;line-height:1.6;">
+              <div style="font-weight:600;color:#10b981;">⚡ 全自动后台收发（像 Telegram 一样免配置外部监控）</div>
+              <div style="color:var(--text-sub);margin-top:2px;">扫码绑定成功后，服务端会自动启动「自接力常驻长轮询引擎」；即使直接关掉当前网页，机器人也会在云端自动接力收发微信消息，无需手动添加任何外部监控。</div>
+            </div>
+            <div class="settings-field" id="wxKeepaliveBox" style="display:none;margin-top:10px;">
+              <label class="settings-label" for="wxKeepaliveUrlInput">🔗 免开网页保活地址（可选）</label>
+              <div style="display:flex;gap:8px;">
+                <input type="text" id="wxKeepaliveUrlInput" class="settings-input" style="flex:1;font-size:11.5px;" readonly>
+                <button type="button" id="wxCopyKeepaliveBtn" class="btn">复制</button>
+              </div>
+              <div class="settings-hint">把这个地址加到任意在线定时任务（如 cron-job.org）里每 10 分钟请求一次，即使没人打开网页，云端也会持续接力收发微信消息。</div>
+            </div>
+            <div class="settings-field" style="margin-top:10px;display:flex;align-items:flex-start;gap:8px;font-size:12.5px;line-height:1.5;">
+              <input type="checkbox" id="wxLivePollToggle" style="width:15px;height:15px;margin-top:2px;flex:none;">
+              <label for="wxLivePollToggle" style="cursor:pointer;">网页打开时保持实时轮询（关掉可省流量；后台仍由 Cron 定时接管）</label>
+            </div>
+            <div class="settings-field" id="wxDiagSection" style="display:none;margin-top:10px;">
+              <label class="settings-label">📋 实时收发与诊断日志</label>
+              <div id="wxDiagBox" style="font-size:12px;line-height:1.55;max-height:130px;overflow-y:auto;padding:8px 10px;border-radius:8px;background:var(--bg-soft);border:1px solid var(--border);font-family:monospace;white-space:pre-wrap;">暂无收发记录</div>
+            </div>
+          </div>
         </div>
-        <div class="settings-hint">把这个地址加到任意在线定时任务（如 cron-job.org）里每 10 分钟请求一次，即使没人打开网页，云端也会持续接力收发微信消息。</div>
-      </div>
-      <div class="settings-field" style="margin-top:10px;display:flex;align-items:flex-start;gap:8px;font-size:12.5px;line-height:1.5;">
-        <input type="checkbox" id="wxLivePollToggle" style="width:15px;height:15px;margin-top:2px;flex:none;">
-        <label for="wxLivePollToggle" style="cursor:pointer;">网页打开时保持实时轮询（关掉可省流量；后台仍由 Cron 定时接管）</label>
-      </div>
-      <div class="settings-field" id="wxDiagSection" style="display:none;margin-top:10px;">
-        <label class="settings-label">📋 实时收发与诊断日志</label>
-        <div id="wxDiagBox" style="font-size:12px;line-height:1.55;max-height:130px;overflow-y:auto;padding:8px 10px;border-radius:8px;background:var(--bg-soft);border:1px solid var(--border);font-family:monospace;white-space:pre-wrap;">暂无收发记录</div>
-      </div>
-      <div class="settings-actions">
-        <button id="closeWxModalBtn" class="settings-btn">关闭</button>
+        <div class="settings-actions settings-footer">
+          <button id="closeSettingsBtn" class="settings-btn">保存并关闭</button>
+        </div>
       </div>
     </div>
   </div>
@@ -199,15 +241,12 @@ export default `</head>
     <div class="session-empty" id="sessionEmpty" hidden>没有匹配的对话</div>
     <div class="sidebar-footer">
       <div class="side-tools">
-        <button class="theme-toggle" id="settingsToggle" title="系统设置">
+        <button class="theme-toggle" id="settingsToggle" title="系统设置" style="position:relative;">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+          <span id="settingsOnlineBadge" style="display:none;position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 0 2px var(--bg-main);"></span>
         </button>
         <button class="theme-toggle" id="kbModalToggle" title="知识库文档（只读清单）">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
-        </button>
-        <button class="theme-toggle" id="wxModalToggle" title="微信 ClawBot 通道绑定与管理" style="position:relative;">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
-          <span id="wxOnlineBadge" style="display:none;position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 0 2px var(--bg-main);"></span>
         </button>
         <button class="theme-toggle" id="ttsToggle" title="自动朗读回复">
           <svg id="ttsIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>

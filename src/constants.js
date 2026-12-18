@@ -19,6 +19,12 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.50.0：Web 端设置中心改版——设置弹窗改为「左侧分类导航 + 右侧面板」两栏布局
+//   （通用 / 外观 / 对话数据 / 访问口令 / 微信 ClawBot 五个分类，支持方向键与 Home/End 切换、
+//   移动端导航自动折叠为顶部横向标签）；原独立的「微信 ClawBot 通道管理」弹窗与侧栏微信按钮
+//   整体并入设置弹窗的「微信 ClawBot」分类（密码门禁、扫码绑定、状态、同步、诊断、保活地址、
+//   实时轮询开关全部保留），侧栏设置按钮与分类项上保留微信在线角标；访问口令修改后同一弹窗内
+//   立即生效，关闭设置时自动停止二维码轮询。
 // 7.49.0：每轮 CPU 与关键路径优化（详见 PERFORMANCE-ANALYSIS.md）——
 //   1) 记忆：L2 分词集合按原文缓存、memNorm 缓存、ltGet 不再二次克隆、memoryLoad 的 L2 挑选结果
 //      供提示词渲染复用、memorySearchText 不再重复 ltGet；
@@ -248,7 +254,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.49.0';
+const APP_VERSION = '7.50.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

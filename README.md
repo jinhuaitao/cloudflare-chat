@@ -1,12 +1,12 @@
 <div align="center">
 
-# ⚡ Cloudflare-Chat `v7.49.0`
+# ⚡ Cloudflare-Chat `v7.50.0`
 
 **一个 Worker，跑通 Web / Telegram / 微信三端 AI 对话**
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jinhuaitao/cloudflare-chat)
 ![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js)
-![Tests](https://img.shields.io/badge/tests-617%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-618%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 零依赖 · 流式 SSE · PWA 离线 · R2 持久化 · 单 Worker 全栈
@@ -62,7 +62,7 @@ flowchart LR
 
 1. **部署**：点上方按钮；或在 Cloudflare 控制台 → Workers & Pages → 连接 Git（构建留空，部署命令 `npx wrangler deploy`）。R2 与每分钟 Cron 已在 `wrangler.toml` 配好。
 2. **配模型**：设置 `API_URL_1` · `API_KEY_1` · `MODEL_1=gpt-4o:GPT-4o`（最多 20 组通道；多 Key 逗号分隔，自动轮询与故障切流）。
-3. **绑通道**（可选）：微信开启「设置 → 插件 → ClawBot」，网页左下角 🟢 扫码绑定；Telegram 配 `TG_BOT_TOKEN` + `TG_WEBHOOK_SECRET` 后访问：
+3. **绑通道**（可选）：微信开启「设置 → 插件 → ClawBot」，网页左下角 ⚙️ 设置 → 「微信 ClawBot」分类扫码绑定；Telegram 配 `TG_BOT_TOKEN` + `TG_WEBHOOK_SECRET` 后访问：
    ```text
    https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<你的域名>/tg-webhook&secret_token=<SECRET>
    ```
@@ -72,6 +72,7 @@ flowchart LR
 ## 🖥️ Web 端体验
 
 - **会话管理**：侧栏实时搜索（标题 + 消息正文，`Ctrl/⌘ + K` 聚焦）、会话重命名（内联编辑）、导出当前对话 Markdown / 全部对话 JSON、清空本地对话（二次确认）。
+- **设置中心**：左侧分类导航 + 右侧面板（通用 / 外观 / 对话数据 / 访问口令 / 微信 ClawBot），微信通道管理（密码门禁、扫码绑定、状态、同步、诊断）已并入设置分类，侧栏设置按钮保留在线角标。
 - **消息操作**：用户消息「编辑并重发」、Esc 中止生成、发送方式可配置（Enter / Ctrl+Enter）。
 - **外观与阅读**：主题三态（跟随系统 / 浅色 / 深色，自动跟随系统切换）、外链新标签打开、代码语言名安全转义、图片懒加载。
 - **知识库只读面板**：按标题/标签筛选，点击文档预览正文（`GET /api/kb/doc`，剥离 frontmatter、长文截断标注，与列表同一口令策略）。
@@ -103,7 +104,7 @@ flowchart LR
 cp .dev.vars.example .dev.vars   # 本地密钥
 npx wrangler dev                 # http://localhost:8787
 npm run verify                   # 一致性检查 + 全量回归
-npm test  # 617 个用例
+npm test  # 618 个用例
 npm run check                    # 版本号 / 语法 / 演示页 / 用例数
 npm run build:tts-demo           # 重新生成 TTS 演示页
 ```

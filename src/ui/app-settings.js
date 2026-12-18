@@ -14,7 +14,53 @@ export default `  const settingsModal = document.getElementById('settingsModal')
   }
   if (accessTokenSetting) {
     accessTokenSetting.value = accessToken;
+    // 在同一弹窗内切到微信分类时也能立刻用上刚填的口令，不必先关闭设置
+    accessTokenSetting.addEventListener('change', function () {
+      accessToken = accessTokenSetting.value.trim();
+      if (accessToken) localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
+      else localStorage.removeItem(ACCESS_TOKEN_KEY);
+    });
   }
+
+  // ===== 设置分类导航：左侧分类切换，右侧显示对应面板 =====
+  const settingsTabs = Array.from(document.querySelectorAll('.settings-nav-item[data-settings-tab]'));
+  const settingsPanes = Array.from(document.querySelectorAll('.settings-pane[data-settings-pane]'));
+  let activeSettingsTab = 'general';
+
+  function switchSettingsTab(tab) {
+    const exists = settingsPanes.some(function (p) { return p.getAttribute('data-settings-pane') === tab; });
+    if (!exists) tab = 'general';
+    activeSettingsTab = tab;
+    settingsTabs.forEach(function (btn) {
+      const on = btn.getAttribute('data-settings-tab') === tab;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      btn.tabIndex = on ? 0 : -1;
+    });
+    settingsPanes.forEach(function (pane) {
+      const on = pane.getAttribute('data-settings-pane') === tab;
+      pane.classList.toggle('active', on);
+    });
+    if (tab === 'wechat') openWxTab();
+  }
+
+  settingsTabs.forEach(function (btn, idx) {
+    btn.addEventListener('click', function () {
+      switchSettingsTab(btn.getAttribute('data-settings-tab'));
+    });
+    btn.addEventListener('keydown', function (e) {
+      let next = -1;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (idx + 1) % settingsTabs.length;
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (idx - 1 + settingsTabs.length) % settingsTabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = settingsTabs.length - 1;
+      if (next === -1) return;
+      e.preventDefault();
+      const target = settingsTabs[next];
+      target.focus();
+      switchSettingsTab(target.getAttribute('data-settings-tab'));
+    });
+  });
 
   // 外观主题与发送方式设置（与左下角主题按钮 / 输入框快捷键共用同一份状态）
   const themeSetting = document.getElementById('themeSetting');
@@ -130,14 +176,16 @@ export default `  const settingsModal = document.getElementById('settingsModal')
     });
   }
 
-  function openSettings() {
+  function openSettings(tab) {
     settingsModal.style.display = 'flex';
+    switchSettingsTab(tab || 'general');
     manageModalFocus(settingsModal, () => closeSettingsBtn.click());
   }
 
-  settingsToggle.addEventListener('click', openSettings);
+  settingsToggle.addEventListener('click', () => openSettings('general'));
 
   closeSettingsBtn.addEventListener('click', () => {
+    stopWxQrPolling();
     settingsModal.classList.remove('active');
     if (defaultModelSetting.value) {
       localStorage.setItem('default_model', defaultModelSetting.value);
@@ -162,15 +210,12 @@ export default `  const settingsModal = document.getElementById('settingsModal')
   let wxAdminToken = localStorage.getItem(WX_ADMIN_TOKEN_KEY) || '';
   let wxSessionUnlocked = false;
 
-  const wxModal = document.getElementById('wxModal');
-  const wxModalToggle = document.getElementById('wxModalToggle');
   const wxOnlineBadge = document.getElementById('wxOnlineBadge');
+  const settingsOnlineBadge = document.getElementById('settingsOnlineBadge');
   const wxAuthStep = document.getElementById('wxAuthStep');
   const wxMainStep = document.getElementById('wxMainStep');
   const wxAuthErrorBox = document.getElementById('wxAuthErrorBox');
-  const closeWxAuthBtn = document.getElementById('closeWxAuthBtn');
   const wxLockBtn = document.getElementById('wxLockBtn');
-  const closeWxModalBtn = document.getElementById('closeWxModalBtn');
   const wxAdminTokenInput = document.getElementById('wxAdminTokenInput');
   const wxVerifyAdminBtn = document.getElementById('wxVerifyAdminBtn');
   const wxStatusBox = document.getElementById('wxStatusBox');
@@ -201,6 +246,27 @@ export default `  const settingsModal = document.getElementById('settingsModal')
   let wxLiveLoopRunning = false;
   let wxIsConnectedState = false;
 
+  function setWxOnlineIndicator(on) {
+    if (wxOnlineBadge) wxOnlineBadge.style.display = on ? 'block' : 'none';
+    if (settingsOnlineBadge) settingsOnlineBadge.style.display = on ? 'block' : 'none';
+  }
+
+  // 设置弹窗内切到「微信 ClawBot」分类时调用：未解锁一律先展示密码门禁页
+  function openWxTab() {
+    if (!wxSessionUnlocked) {
+      if (wxAdminTokenInput && !wxAdminTokenInput.value && wxAdminToken) {
+        wxAdminTokenInput.value = wxAdminToken;
+      }
+      showWxAuthGate('');
+    } else {
+      showWxMainPanel();
+      refreshWxStatus(false);
+    }
+    if (settingsModal.classList.contains('active')) {
+      manageModalFocus(settingsModal, () => closeSettingsBtn.click());
+    }
+  }
+
   function showWxAuthGate(errMsg) {
     wxSessionUnlocked = false;
     stopWxQrPolling();
@@ -216,7 +282,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
         wxAuthErrorBox.textContent = '';
       }
     }
-    if (modalFocusStates.has(wxModal)) manageModalFocus(wxModal, closeWxModal);
+    if (settingsModal.classList.contains('active')) manageModalFocus(settingsModal, () => closeSettingsBtn.click());
   }
 
   function showWxMainPanel() {
@@ -227,7 +293,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       wxAuthErrorBox.style.display = 'none';
       wxAuthErrorBox.textContent = '';
     }
-    if (modalFocusStates.has(wxModal)) manageModalFocus(wxModal, closeWxModal);
+    if (settingsModal.classList.contains('active')) manageModalFocus(settingsModal, () => closeSettingsBtn.click());
   }
 
   function getEffectiveWxSecret() {
@@ -254,7 +320,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
     if (wxSyncChatBtn) wxSyncChatBtn.disabled = !enabled || !isConnected;
     if (wxLogoutBtn) wxLogoutBtn.style.display = (enabled && isConnected) ? 'inline-block' : 'none';
     if (wxTestSendArea) wxTestSendArea.style.display = (enabled && isConnected) ? 'block' : 'none';
-    if (wxOnlineBadge) wxOnlineBadge.style.display = isConnected ? 'block' : 'none';
+    setWxOnlineIndicator(!!isConnected);
   }
 
   function renderWxDiag(diag) {
@@ -342,7 +408,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       const res = await fetch('/api/wx/status', { headers: buildWxAuthHeaders() });
       const data = await res.json();
       wxIsConnectedState = !!(data && data.connected);
-      if (wxOnlineBadge) wxOnlineBadge.style.display = wxIsConnectedState ? 'block' : 'none';
+      setWxOnlineIndicator(wxIsConnectedState);
 
       if (!data || !data.adminAuthorized) {
         setWxButtonsEnabled(false, false);
@@ -399,7 +465,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
     const candidate = (wxAdminTokenInput && wxAdminTokenInput.value.trim()) || '';
     if (!candidate) {
       showWxAuthGate('⚠️ 请先输入管理员密码（WX_ADMIN_SECRET 或 ACCESS_PASSWORD）');
-      if (wxAdminTokenInput && getTopModalFocus()?.modal === wxModal) wxAdminTokenInput.focus();
+      if (wxAdminTokenInput && getTopModalFocus()?.modal === settingsModal) wxAdminTokenInput.focus();
       return;
     }
     const origText = wxVerifyAdminBtn ? wxVerifyAdminBtn.textContent : '';
@@ -412,7 +478,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       const data = await res.json();
       if (!data || !data.adminAuthorized) {
         showWxAuthGate('❌ 密码验证失败：' + ((data && data.authReason) || '密码不正确，请核对后重试'));
-        if (wxAdminTokenInput && getTopModalFocus()?.modal === wxModal) wxAdminTokenInput.focus();
+        if (wxAdminTokenInput && getTopModalFocus()?.modal === settingsModal) wxAdminTokenInput.focus();
         return;
       }
       // 验证成功：保存密钥并切换到微信绑定与管理页面
@@ -447,7 +513,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       try { localStorage.removeItem(WX_ADMIN_TOKEN_KEY); } catch (e) {}
       if (wxAdminTokenInput) wxAdminTokenInput.value = '';
       showWxAuthGate('');
-      if (wxAdminTokenInput && getTopModalFocus()?.modal === wxModal) wxAdminTokenInput.focus();
+      if (wxAdminTokenInput && getTopModalFocus()?.modal === settingsModal) wxAdminTokenInput.focus();
     });
   }
 
@@ -634,11 +700,11 @@ export default `  const settingsModal = document.getElementById('settingsModal')
         const data = await res.json();
         if (res.status === 401 || res.status === 403 || (data && (data.expired || data.reason === 'not_configured'))) {
           wxIsConnectedState = false;
-          if (wxOnlineBadge) wxOnlineBadge.style.display = 'none';
+          setWxOnlineIndicator(false);
           await new Promise(r => setTimeout(r, 8000));
         } else {
           wxIsConnectedState = true;
-          if (wxOnlineBadge) wxOnlineBadge.style.display = 'block';
+          setWxOnlineIndicator(true);
           const replyAdvanced = !!(data && data.lastReplyAt && data.lastReplyAt > wxLastSeenReplyAt);
           const countAdvanced = !!(data && typeof data.totalProcessed === 'number' && data.totalProcessed > wxLastSeenTotalProcessed);
           if (data && data.lastReplyAt > wxLastSeenReplyAt) wxLastSeenReplyAt = data.lastReplyAt;
@@ -647,7 +713,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
           }
           if ((data && data.processed > 0) || replyAdvanced || countAdvanced) {
             await syncWechatHistoryToWeb(false);
-            if (wxModal && wxModal.classList.contains('active') && wxSessionUnlocked) {
+            if (settingsModal.classList.contains('active') && activeSettingsTab === 'wechat' && wxSessionUnlocked) {
               await refreshWxStatus(true);
             }
           }
@@ -683,37 +749,6 @@ export default `  const settingsModal = document.getElementById('settingsModal')
     });
   }
 
-  function closeWxModal() {
-    stopWxQrPolling();
-    if (!wxModal) return;
-    wxModal.classList.remove('active');
-    manageModalFocus(wxModal);
-    setTimeout(() => { if (!wxModal.classList.contains('active')) wxModal.style.display = 'none'; }, 300);
-  }
-
-  if (wxModalToggle && wxModal) {
-    wxModalToggle.addEventListener('click', () => {
-      wxModal.style.display = 'flex';
-      // 严格遵循「先验证密码，再出现微信绑定页面」：未在当前会话解锁时，一律先展示密码验证门禁页
-      if (!wxSessionUnlocked) {
-        if (wxAdminTokenInput && !wxAdminTokenInput.value && wxAdminToken) {
-          wxAdminTokenInput.value = wxAdminToken;
-        }
-        showWxAuthGate('');
-      } else {
-        showWxMainPanel();
-        refreshWxStatus(false);
-      }
-      manageModalFocus(wxModal, closeWxModal);
-    });
-  }
-  if (closeWxModalBtn) closeWxModalBtn.addEventListener('click', closeWxModal);
-  if (closeWxAuthBtn) closeWxAuthBtn.addEventListener('click', closeWxModal);
-  if (wxModal) {
-    wxModal.addEventListener('click', (e) => {
-      if (e.target === wxModal) closeWxModal();
-    });
-  }
   if (wxGetQrBtn) wxGetQrBtn.addEventListener('click', startWxQrBinding);
   if (wxPollNowBtn) wxPollNowBtn.addEventListener('click', triggerManualWxPoll);
   if (wxSyncChatBtn) wxSyncChatBtn.addEventListener('click', () => syncWechatHistoryToWeb(true));
