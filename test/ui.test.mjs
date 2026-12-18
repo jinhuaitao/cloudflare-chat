@@ -274,3 +274,24 @@ test('v7.50.0：设置弹窗改为左侧分类导航，微信 ClawBot 通道并�
   assert.ok(HTML_CONTENT.includes('.settings-nav {'), '缺少左侧分类导航样式');
   assert.ok(HTML_CONTENT.includes('.settings-pane.active'), '缺少设置面板切换样式');
 });
+
+test('移动端回复完成后自动收起软键盘，桌面端保持聚焦输入框', () => {
+  const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
+  // 判定与收起函数已定义，且触屏设备（横屏平板等窄屏之外的情形）也被覆盖
+  assert.ok(inline.includes('function isMobileViewport'), '缺少移动端判定函数');
+  assert.ok(inline.includes('function collapseMobileKeyboard'), '缺少收起软键盘函数');
+  assert.ok(inline.includes("matchMedia('(pointer: coarse)')"), '移动端判定未覆盖触屏设备');
+  assert.ok(inline.includes('window.innerWidth <= 768'), '移动端判定缺少窄屏兜底');
+  // 只在输入框自身仍持有焦点时 blur，避免抢走设置弹窗等其它输入控件的焦点
+  assert.ok(inline.includes('document.activeElement === userInput'), '收起键盘前未判断焦点归属');
+  // 收尾逻辑必须落在发送流程的 finally 中：正常完成 / 手动中止 / 出错三条路径都要收起键盘
+  const finallyIdx = inline.indexOf('} finally {\n      isCurrentlyStreaming = false;');
+  assert.ok(finallyIdx > 0, '未找到发送流程的 finally 收尾块');
+  const tail = inline.slice(finallyIdx, finallyIdx + 2500);
+  assert.ok(tail.includes('isMobileViewport()'), 'finally 收尾未区分移动端');
+  assert.ok(tail.includes('collapseMobileKeyboard()'), 'finally 收尾未在移动端收起键盘');
+  assert.ok(tail.includes('userInput.focus();'), '桌面端收尾应保留聚焦输入框');
+  // 旧版无条件聚焦会让手机端刚看完回复又弹出键盘，这里钉死不再回退
+  assert.equal(inline.includes('if (isCurrentActiveSession()) userInput.focus();'), false,
+    '回复收尾不应无条件聚焦输入框（移动端会顶起软键盘）');
+});
