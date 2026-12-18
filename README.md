@@ -6,7 +6,7 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jinhuaitao/cloudflare-chat)
 ![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js)
-![Tests](https://img.shields.io/badge/tests-618%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-619%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 零依赖 · 流式 SSE · PWA 离线 · R2 持久化 · 单 Worker 全栈
@@ -73,7 +73,7 @@ flowchart LR
 
 - **会话管理**：侧栏实时搜索（标题 + 消息正文，`Ctrl/⌘ + K` 聚焦）、会话重命名（内联编辑）、导出当前对话 Markdown / 全部对话 JSON、清空本地对话（二次确认）。
 - **设置中心**：左侧分类导航 + 右侧面板（通用 / 外观 / 对话数据 / 访问口令 / 微信 ClawBot），微信通道管理（密码门禁、扫码绑定、状态、同步、诊断）已并入设置分类，侧栏设置按钮保留在线角标。
-- **消息操作**：用户消息「编辑并重发」、Esc 中止生成、发送方式可配置（Enter / Ctrl+Enter）。
+- **消息操作**：用户消息「编辑并重发」、Esc 中止生成、发送方式可配置（Enter / Ctrl+Enter）；**移动端回复完成自动收起软键盘**并贴回底部，桌面端保持聚焦输入框。
 - **外观与阅读**：主题三态（跟随系统 / 浅色 / 深色，自动跟随系统切换）、外链新标签打开、代码语言名安全转义、图片懒加载。
 - **知识库只读面板**：按标题/标签筛选，点击文档预览正文（`GET /api/kb/doc`，剥离 frontmatter、长文截断标注，与列表同一口令策略）。
 
@@ -104,7 +104,7 @@ flowchart LR
 cp .dev.vars.example .dev.vars   # 本地密钥
 npx wrangler dev                 # http://localhost:8787
 npm run verify                   # 一致性检查 + 全量回归
-npm test  # 618 个用例
+npm test  # 619 个用例
 npm run check                    # 版本号 / 语法 / 演示页 / 用例数
 npm run build:tts-demo           # 重新生成 TTS 演示页
 ```
