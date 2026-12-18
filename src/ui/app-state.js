@@ -130,6 +130,26 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
     updateSendButton();
   });
 
+  // 移动端判定：窄屏或触屏主指针（手机、平板）都算移动端。
+  // 仅用于决定回复结束后「聚焦输入框继续打字」还是「收起软键盘先看回答」。
+  function isMobileViewport() {
+    try {
+      if (window.innerWidth <= 768) return true;
+      if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  // 收起移动端软键盘：只在输入框本身仍持有焦点时才 blur，
+  // 不抢设置弹窗等其它输入控件的焦点；桌面端不做任何事。
+  function collapseMobileKeyboard() {
+    if (!isMobileViewport()) return false;
+    try {
+      if (document.activeElement === userInput) userInput.blur();
+    } catch (e) {}
+    return true;
+  }
+
   function init() {
     updateHeaderDisplay();
     if (sessions.length === 0) createNewSession();
