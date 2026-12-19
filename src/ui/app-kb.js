@@ -24,6 +24,8 @@ export default `  // ===== 知识库只读面板（📚） =====
   let kbRepaired = 0;
   let kbQuery = '';
   let kbPreviewOpen = false;
+  let kbPreviewSeq = 0;
+  let kbPreviewTitle = '';
 
   function kbFmtBytes(b) {
     const n = Number(b) || 0;
@@ -156,7 +158,9 @@ export default `  // ===== 知识库只读面板（📚） =====
 
   // ===== 只读预览正文：点击列表里的文档 → GET /api/kb/doc → Markdown 渲染 =====
   function kbClosePreview() {
+    kbPreviewSeq += 1;
     kbPreviewOpen = false;
+    kbPreviewTitle = '';
     if (kbPreviewView) kbPreviewView.style.display = 'none';
     if (kbListView) kbListView.style.display = 'flex';
     if (kbPreviewBody) kbPreviewBody.innerHTML = '';
@@ -165,7 +169,10 @@ export default `  // ===== 知识库只读面板（📚） =====
 
   async function kbOpenPreview(doc) {
     if (!kbPreviewView || !kbListView) return;
+    // v7.53.0：每次打开递增序号，快速切换文档 / 返回列表时旧请求的结果直接丢弃，避免串内容
+    const seq = ++kbPreviewSeq;
     kbPreviewOpen = true;
+    kbPreviewTitle = String(doc.title || '');
     kbListView.style.display = 'none';
     kbPreviewView.style.display = 'flex';
     if (kbPreviewMeta) kbPreviewMeta.textContent = '正在读取《' + doc.title + '》…';
@@ -175,7 +182,7 @@ export default `  // ===== 知识库只读面板（📚） =====
     try {
       const res = await fetch('/api/kb/doc?title=' + encodeURIComponent(doc.title), { headers: headers, cache: 'no-store' });
       const data = await res.json().catch(function () { return {}; });
-      if (!kbPreviewOpen) return;
+      if (!kbPreviewOpen || seq !== kbPreviewSeq) return;
       if (!res.ok || !data || data.ok !== true) {
         if (kbPreviewMeta) kbPreviewMeta.textContent = doc.title;
         if (kbPreviewBody) kbPreviewBody.textContent = '⚠️ 读取正文失败：' + ((data && data.error) || ('HTTP ' + res.status));
@@ -200,6 +207,7 @@ export default `  // ===== 知识库只读面板（📚） =====
         kbPreviewBody.scrollTop = 0;
       }
     } catch (e) {
+      if (!kbPreviewOpen || seq !== kbPreviewSeq) return;
       if (kbPreviewMeta) kbPreviewMeta.textContent = doc.title;
       if (kbPreviewBody) kbPreviewBody.textContent = '⚠️ 读取正文失败：' + (e && e.message ? e.message : String(e));
     }
@@ -225,6 +233,20 @@ export default `  // ===== 知识库只读面板（📚） =====
 
   if (kbModalToggle) kbModalToggle.addEventListener('click', kbOpenModal);
   if (kbCloseBtn) kbCloseBtn.addEventListener('click', kbCloseModal);
+  // v7.53.0：预览时可直接把「精读这篇文档」的提问填进输入框（不自动发送，留给用户补充要求）
+  const kbAskBtn = document.getElementById('kbAskBtn');
+  if (kbAskBtn) {
+    kbAskBtn.addEventListener('click', function () {
+      const title = kbPreviewTitle;
+      if (!title) return;
+      kbCloseModal();
+      userInput.value = '请读取知识库文档《' + title + '》并帮我梳理核心要点';
+      userInput.dispatchEvent(new Event('input'));
+      userInput.focus();
+      try { userInput.setSelectionRange(userInput.value.length, userInput.value.length); } catch (e) {}
+      showToast('已填入提问，可直接发送或修改');
+    });
+  }
   if (kbRefreshBtn) kbRefreshBtn.addEventListener('click', function () {
     if (kbPreviewOpen) kbClosePreview();
     kbLoadList();

@@ -19,6 +19,17 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.53.0：Web 端完善（稳定性 + 交互）——
+//   1) 失败路径修复：HTTP 错误（429/400/5xx）与网络断线分开提示，保留用户提问可直接重试；
+//      用户提问回滚时同步移除界面气泡（旧版重试后会出现两条相同用户消息）；
+//      输入法组字 Enter（keyCode 229）不再误发送；
+//   2) 流式竞态修复：切换/新建/删除会话中止旧流时立即释放流式状态，
+//      旧流的 catch/finally 通过 controller 比对识别自己已过期，不再重置新会话的发送按钮与状态点；
+//   3) 本地存储加固：加载时归一化会话数据（坏数据不白屏）；配额不足时自动裁剪最旧会话/消息并提示；
+//      监听 storage 事件实现多标签页同步；
+//   4) 知识库预览增强：新增「在对话中提问」一键填入提问；快速切换文档时按请求序号丢弃过期响应；
+//   5) 设置中心新增「自我进化」只读分类：调用 GET /api/evolve/status 纯文本展示状态（含刷新与口令提示），
+//      默认模型设置改为即时保存；侧栏图标按钮补齐 aria-label。
 // 7.52.0：全链路提速（详见 PERFORMANCE-ANALYSIS.md）——
 //   1) Web 首页 HTML 渲染缓存 + ETag/304：重复打开页面只回 304（不再重传 19 万字符整页），
 //      模型串不变时整页字符串零拷贝复用；
@@ -269,7 +280,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.52.0';
+const APP_VERSION = '7.53.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

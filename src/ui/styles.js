@@ -1077,6 +1077,20 @@ export default `  <style>
       font-size: 12px; color: var(--muted);
       margin-top: 8px; line-height: 1.55;
     }
+    .evolve-status-box {
+      margin: 0;
+      max-height: 280px;
+      overflow: auto;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--bg-soft);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
     .settings-btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
     .settings-btn-row .btn { flex: 1 1 auto; font-size: 12.5px; padding: 8px 10px; }
 

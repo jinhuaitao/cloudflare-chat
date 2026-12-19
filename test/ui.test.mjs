@@ -285,9 +285,9 @@ test('移动端回复完成后自动收起软键盘，桌面端保持聚焦输�
   // 只在输入框自身仍持有焦点时 blur，避免抢走设置弹窗等其它输入控件的焦点
   assert.ok(inline.includes('document.activeElement === userInput'), '收起键盘前未判断焦点归属');
   // 收尾逻辑必须落在发送流程的 finally 中：正常完成 / 手动中止 / 出错三条路径都要收起键盘
-  const finallyIdx = inline.indexOf('} finally {\n      isCurrentlyStreaming = false;');
+  const finallyIdx = inline.indexOf('} finally {\n      const isCurrentStream = currentAbortController === localAbortController;');
   assert.ok(finallyIdx > 0, '未找到发送流程的 finally 收尾块');
-  const tail = inline.slice(finallyIdx, finallyIdx + 2500);
+  const tail = inline.slice(finallyIdx, finallyIdx + 3200);
   assert.ok(tail.includes('isMobileViewport()'), 'finally 收尾未区分移动端');
   assert.ok(tail.includes('collapseMobileKeyboard()'), 'finally 收尾未在移动端收起键盘');
   assert.ok(tail.includes('userInput.focus();'), '桌面端收尾应保留聚焦输入框');

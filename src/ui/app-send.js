@@ -22,8 +22,10 @@ export default `  // >>> streaming-markdown-cut（v7.52.0）
   // <<< streaming-markdown-cut
 
   async function sendMessage() {
-    const text = userInput.value.trim(); 
-    if (!text && !isCurrentlyStreaming) return;
+    // v7.53.0：防重入。流式期间任何路径误触发发送都直接忽略（停止/中止走专门的按钮与 Esc）。
+    if (isCurrentlyStreaming) return;
+    const text = userInput.value.trim();
+    if (!text) return;
     
     const reqSession = sessions.find(s => s.id === currentSessionId);
     if (!reqSession) return;
@@ -50,6 +52,24 @@ export default `  // >>> streaming-markdown-cut（v7.52.0）
     if (userBubble) userBubble.__msgIndex = reqSession.messages.length - 1;
     saveSessions();
     syncRegenButtons();   // 上一轮的 AI 回复不再是最后一条，收起它的「重新生成」
+
+    // v7.53.0：回滚本轮用户提问时同时移除界面上的用户气泡。
+    // 旧版只 pop 数据不清 DOM，点「重试」重新发送后界面上会出现两条相同的用户消息，
+    // 刷新后其中一条又消失。这里保证数据、DOM、输入框三者一致。
+    let userTurnRolledBack = false;
+    function rollbackUserTurn() {
+      if (userTurnRolledBack) return;
+      userTurnRolledBack = true;
+      if (sessions.indexOf(reqSession) !== -1) {
+        const last = reqSession.messages[reqSession.messages.length - 1];
+        if (last && last.role === 'user' && last.content === text) reqSession.messages.pop();
+      }
+      try {
+        if (userBubble && userBubble.parentElement && userBubble.parentElement.parentNode) {
+          userBubble.parentElement.parentNode.removeChild(userBubble.parentElement);
+        }
+      } catch (e) {}
+    }
 
     const aiMsgId = 'ai_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     // 字符串拼接替换模板字符串
@@ -352,14 +372,21 @@ export default `  // >>> streaming-markdown-cut（v7.52.0）
         });
 
         if (!response.ok) {
-          const errorData = await response.json().catch(() => ({ error: '网络或服务接口错误' }));
+          let errorData = {};
+          try { errorData = await response.json(); } catch (e) {}
           if (response.status === 401) {
             openSettings();
             const authErr = new Error('访问口令错误或未填写');
             authErr.name = 'AuthError';
             throw authErr;
           }
-          throw new Error(errorData.error || '请求失败');
+          // v7.53.0：HTTP 错误单独分类（429 限流 / 400 参数 / 5xx 上游报错），
+          // 不再被当成「网络断开」提示，也不回滚用户提问——用户改完/稍后可直接点「重试」重新生成。
+          const msg = (errorData && errorData.error) || ('请求失败（HTTP ' + response.status + '）');
+          const httpErr = new Error(msg);
+          httpErr.name = 'HttpError';
+          httpErr.status = response.status;
+          throw httpErr;
         }
 
         const reader = response.body.getReader();
@@ -523,13 +550,25 @@ export default `  // >>> streaming-markdown-cut（v7.52.0）
       
     } catch (error) {
       if (!error) error = new Error('连接意外中断（未收到结束标记）');
-      isCurrentlyStreaming = false;
+      // v7.53.0：只有当前流才允许改全局流式状态。切换会话时旧流被 abort，
+      // 若用户已经在新会话里开始新一轮，旧流的 catch/finally 不能把新流的发送按钮与状态点重置。
+      const isCurrentStream = currentAbortController === localAbortController;
+      if (isCurrentStream) isCurrentlyStreaming = false;
       finishReasoning();
       clearAgentProgress();
       const tBox = bubble.querySelector('.message-text');
 
       if (error.name === 'AgentError') {
         tBox.innerHTML = '<span style="color: #ef4444; font-size: 14px; font-weight: 600;">' + escapeHtml(error.message) + '</span>';
+        if (bubble.parentElement) bubble.parentElement.classList.add('error-msg');
+        offerRetry(bubble, { regen: true });
+      } else if (error.name === 'HttpError') {
+        // 服务端已经正常应答但返回错误（429 限流 / 400 参数 / 5xx 上游报错）：
+        // 用户提问保留在会话里，改完或稍等后直接点「重试」重新生成。
+        const prefix = error.status === 429
+          ? '⏱️ 请求过于频繁'
+          : (error.status >= 500 ? '⚠️ 服务暂时不可用' : '⚠️ 请求失败');
+        tBox.innerHTML = '<span style="color: #ef4444; font-size: 14px; font-weight: 600;">' + escapeHtml(prefix + '：' + error.message) + '</span>';
         if (bubble.parentElement) bubble.parentElement.classList.add('error-msg');
         offerRetry(bubble, { regen: true });
       } else if (error.name === 'AbortError') {
@@ -546,7 +585,7 @@ export default `  // >>> streaming-markdown-cut（v7.52.0）
         tBox.innerHTML = '<span style="color: var(--brand-color); font-size: 15px; font-weight: 600;">需要访问口令</span>' +
           '<div style="color: var(--text-secondary); font-size: 13px; margin-top: 8px; line-height: 1.6;">请在左下角「设置」中填写与服务端 ACCESS_PASSWORD 一致的口令，保存后重新发送。</div>';
         if (bubble.parentElement) bubble.parentElement.classList.add('error-msg');
-        if (sessions.indexOf(reqSession) !== -1) reqSession.messages.pop();
+        rollbackUserTurn();
         if (isCurrentActiveSession()) {
           userInput.value = text;
           userInput.dispatchEvent(new Event('input'));
@@ -565,47 +604,52 @@ export default `  // >>> streaming-markdown-cut（v7.52.0）
           if (rWrap && reasoningContent && rWrap.parentNode) rWrap.parentNode.removeChild(rWrap);
           offerRetry(bubble, { regen: true });
         } else {
-          tBox.innerText = '通信断开: ' + error.message; 
+          tBox.innerText = '连接中断: ' + error.message;
           if (bubble.parentElement) bubble.parentElement.classList.add('error-msg');
-          if (sessions.indexOf(reqSession) !== -1) reqSession.messages.pop(); 
+          rollbackUserTurn();
           offerRetry(bubble, { text: text });
         }
       }
       saveSessions();
     } finally {
-      isCurrentlyStreaming = false;
+      const isCurrentStream = currentAbortController === localAbortController;
+      if (isCurrentStream) isCurrentlyStreaming = false;
       try {
         clearAgentProgress();
         const tb = bubble.querySelector('.message-text');
         if (tb && tb.querySelector('.typing-indicator')) {
+          rollbackUserTurn();
           tb.innerHTML = '<span style="color:#ef4444;font-size:14px;font-weight:600;">连接中断，未收到回复，请重试</span>';
           if (bubble.parentElement) bubble.parentElement.classList.add('error-msg');
           offerRetry(bubble, { text: text });
         }
       } catch (e) {}
-      if (currentAbortController === localAbortController) {
-        currentAbortController = null;
-      }
-      statusDot.classList.remove('generating'); 
-      syncRegenButtons();
-      
-      sendBtn.classList.remove('stop-mode');
-      sendBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"></path></svg>';
-      
-      updateSendButton();
-      // 回复结束（正常完成 / 手动中止 / 出错都走这里）：
-      // 桌面端仍聚焦输入框，方便连续追问；移动端主动收起软键盘并把视图贴回底部，
-      // 否则刚生成的回答会被弹起的键盘遮住半屏。
-      if (isCurrentActiveSession()) {
-        if (isMobileViewport()) {
-          collapseMobileKeyboard();
-          if (isNearBottom) {
-            setTimeout(function () {
-              if (isCurrentActiveSession() && isNearBottom) scrollArea.scrollTop = scrollArea.scrollHeight;
-            }, 320);
+      // 只有当前流才收尾全局 UI；过期旧流（切换会话时被中止）不碰新会话的按钮与状态点
+      if (isCurrentStream) {
+        if (currentAbortController === localAbortController) {
+          currentAbortController = null;
+        }
+        statusDot.classList.remove('generating');
+        syncRegenButtons();
+
+        sendBtn.classList.remove('stop-mode');
+        sendBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"></path></svg>';
+
+        updateSendButton();
+        // 回复结束（正常完成 / 手动中止 / 出错都走这里）：
+        // 桌面端仍聚焦输入框，方便连续追问；移动端主动收起软键盘并把视图贴回底部，
+        // 否则刚生成的回答会被弹起的键盘遮住半屏。
+        if (isCurrentActiveSession()) {
+          if (isMobileViewport()) {
+            collapseMobileKeyboard();
+            if (isNearBottom) {
+              setTimeout(function () {
+                if (isCurrentActiveSession() && isNearBottom) scrollArea.scrollTop = scrollArea.scrollHeight;
+              }, 320);
+            }
+          } else {
+            userInput.focus();
           }
-        } else {
-          userInput.focus();
         }
       }
     }
@@ -649,7 +693,8 @@ export default `  // >>> streaming-markdown-cut（v7.52.0）
   });
 
   userInput.addEventListener('keydown', (e) => {
-    if (e.isComposing) return;
+    // 中文输入法组字中的 Enter 用于上屏，不触发发送（部分浏览器 keyCode 仍为 229）
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key !== 'Enter') return;
     // 发送方式可配置：默认 Enter 发送 / Shift+Enter 换行（与旧版一致，带 Ctrl/⌘ 也发送）；
     // 切到 ctrl 模式后只有 Ctrl(⌘)+Enter 发送，Enter 换行

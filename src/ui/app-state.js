@@ -5,10 +5,48 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
   const MAX_SEND_MSGS = 60;   // 每次请求最多带最近 60 条消息，避免超长会话撑爆请求体
   const MAX_STORE_MSGS = 200; // 每个会话本地最多保留 200 条，超限从最旧开始丢弃
   const MAX_SESSIONS = 50;    // v6.8.9：会话数上限，超出裁掉最旧的，防止 localStorage 被塞爆
+  // >>> session-normalize（v7.53.0）
+  // 本地会话数据归一化：旧数据 / 被外部改坏的数据不让渲染直接崩掉（缺 messages 会抛 TypeError）。
+  // 纯函数，不依赖 DOM / localStorage，可单测。
+  function normalizeSessionList(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    const seen = {};
+    for (let i = 0; i < raw.length && out.length < 50; i++) {
+      const s = raw[i];
+      if (!s || typeof s !== 'object') continue;
+      let id = typeof s.id === 'string' ? s.id : '';
+      if (!id || seen[id]) {
+        id = 'session_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      }
+      seen[id] = true;
+      const msgs = [];
+      const rawMsgs = Array.isArray(s.messages) ? s.messages : [];
+      for (let j = 0; j < rawMsgs.length && msgs.length < 200; j++) {
+        const m = rawMsgs[j];
+        if (!m || typeof m !== 'object') continue;
+        if (m.role !== 'user' && m.role !== 'assistant') continue;
+        const content = typeof m.content === 'string' ? m.content : '';
+        if (!content) continue;
+        const item = { role: m.role, content: content };
+        if (typeof m.t === 'number' && isFinite(m.t)) item.t = m.t;
+        if (m.role === 'assistant' && typeof m.personaTrace === 'string' && m.personaTrace) item.personaTrace = m.personaTrace;
+        if (m.role === 'assistant' && m.personaDetail && typeof m.personaDetail === 'object') item.personaDetail = m.personaDetail;
+        msgs.push(item);
+      }
+      const title = (typeof s.title === 'string' && s.title.trim() ? s.title.trim() : '新对话').slice(0, 60);
+      const session = { id: id, title: title, messages: msgs };
+      if (typeof s.model === 'string' && s.model) session.model = s.model;
+      out.push(session);
+    }
+    return out;
+  }
+  // <<< session-normalize
+
   function loadSessions() {
     try {
       var raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
-      if (raw) { var arr = JSON.parse(raw); if (Array.isArray(arr)) return arr; }
+      if (raw) return normalizeSessionList(JSON.parse(raw));
     } catch (e) {}
     return [];
   }
@@ -27,9 +65,12 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
   const SEND_KEY_KEY = 'cfchat_send_key';
   let sendKeyMode = localStorage.getItem(SEND_KEY_KEY) === 'ctrl' ? 'ctrl' : 'enter';
 
-  // v6.9.5：切换 / 新建 / 删除当前会话前若正在流式输出，先主动中止旧流，防止跨会话串写
+  // v6.9.5：切换 / 新建 / 删除当前会话前若正在流式输出，先主动中止旧流，防止跨会话串写。
+  // v7.53.0：立即释放全局流式标志，新会话可以马上发送；旧流的收尾会通过 currentAbortController
+  // 比对识别自己已过期，不再重置新会话的状态点与发送按钮。
   function abortActiveStream() {
     if (isCurrentlyStreaming && currentAbortController) {
+      isCurrentlyStreaming = false;
       try { currentAbortController.abort(); } catch (e) {}
     }
   }
@@ -173,17 +214,59 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
     renderSessionList();
   }
 
+  let storageWarned = false;
   function saveSessions() {
-    try {
-      for (var i = 0; i < sessions.length; i++) {
-        var msgs = sessions[i].messages;
-        if (msgs && msgs.length > MAX_STORE_MSGS) {
-          sessions[i].messages = msgs.slice(msgs.length - MAX_STORE_MSGS);
+    for (var i = 0; i < sessions.length; i++) {
+      var msgs = sessions[i].messages;
+      if (msgs && msgs.length > MAX_STORE_MSGS) {
+        sessions[i].messages = msgs.slice(msgs.length - MAX_STORE_MSGS);
+      }
+    }
+    // v7.53.0：localStorage 配额不足时旧版静默失败（用户以为存上了，刷新全没）。
+    // 现在先丢最旧的会话（尽量不丢当前会话），只剩一个会话时裁掉它最早的消息再重试；
+    // 仍失败才提示用户导出备份后清理。
+    for (var attempt = 0; attempt < 8; attempt++) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+        return true;
+      } catch (e) {
+        if (sessions.length > 1) {
+          var dropIdx = sessions.length - 1;
+          if (sessions[dropIdx] && sessions[dropIdx].id === currentSessionId) dropIdx -= 1;
+          if (dropIdx >= 0) sessions.splice(dropIdx, 1);
+          try { renderSessionList(); } catch (err) {}
+        } else if (sessions.length === 1 && sessions[0].messages && sessions[0].messages.length > 20) {
+          sessions[0].messages = sessions[0].messages.slice(-20);
+        } else {
+          break;
         }
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
-    } catch (e) {}
+    }
+    if (!storageWarned) {
+      storageWarned = true;
+      try { showToast('本地存储空间不足，部分历史对话未能保存，请导出备份后清理', { danger: true, duration: 4200 }); } catch (e) {}
+    }
+    return false;
   }
+
+  // v7.53.0：多标签页同步。另一个标签页写入会话后，本页在非流式状态下重新载入并重绘，
+  // 避免两个标签页各存一份旧列表、后保存的把先保存的覆盖掉。
+  window.addEventListener('storage', function (ev) {
+    if (ev.key !== STORAGE_KEY && ev.key !== LEGACY_STORAGE_KEY) return;
+    if (isCurrentlyStreaming) return;
+    var next = loadSessions();
+    if (!next.length) {
+      sessions = [];
+      createNewSession();
+      return;
+    }
+    sessions = next;
+    if (!sessions.some(function (s) { return s.id === currentSessionId; })) {
+      currentSessionId = sessions[0].id;
+    }
+    renderSessionList();
+    switchSession(currentSessionId);
+  });
 
   function setSidebarOpen(open) {
     sidebar.classList.toggle('open', open);
