@@ -11,10 +11,6 @@ export default `  const settingsModal = document.getElementById('settingsModal')
     defaultModelSetting.value = savedExists
       ? savedDefault
       : (modelSelect.options.length > 0 ? modelSelect.options[0].value : "");
-    // v7.53.0：改完立即落盘，不再只在关闭弹窗时保存（关标签页/崩溃也不会丢默认模型）
-    defaultModelSetting.addEventListener('change', function () {
-      try { if (defaultModelSetting.value) localStorage.setItem('default_model', defaultModelSetting.value); } catch (e) {}
-    });
   }
   if (accessTokenSetting) {
     accessTokenSetting.value = accessToken;
@@ -23,40 +19,8 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       accessToken = accessTokenSetting.value.trim();
       if (accessToken) localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
       else localStorage.removeItem(ACCESS_TOKEN_KEY);
-      if (activeSettingsTab === 'evolve') loadEvolveStatus();
     });
   }
-
-  // ===== v7.53.0 自我进化只读状态（GET /api/evolve/status）=====
-  // 与 /api/chat 同一套访问口令；网页端只读展示，审批 / 回滚仍在 Telegram / 微信。
-  const evolveStatusBox = document.getElementById('evolveStatusBox');
-  const evolveRefreshBtn = document.getElementById('evolveRefreshBtn');
-  let evolveStatusLoading = false;
-  async function loadEvolveStatus() {
-    if (!evolveStatusBox || evolveStatusLoading) return;
-    evolveStatusLoading = true;
-    evolveStatusBox.textContent = '正在读取自我进化状态…';
-    if (evolveRefreshBtn) evolveRefreshBtn.disabled = true;
-    const headers = {};
-    if (accessToken) headers['X-Access-Token'] = accessToken;
-    try {
-      const res = await fetch('/api/evolve/status', { headers: headers, cache: 'no-store' });
-      const data = await res.json().catch(function () { return {}; });
-      if (res.status === 401) {
-        evolveStatusBox.textContent = '🔒 需要访问口令：请先在「访问口令」分类填写与服务端 ACCESS_PASSWORD 一致的口令，再点「刷新状态」。';
-      } else if (!res.ok || !data || data.ok !== true) {
-        evolveStatusBox.textContent = '⚠️ 读取失败：' + ((data && data.error) || ('HTTP ' + res.status));
-      } else {
-        evolveStatusBox.textContent = String(data.status || '（暂无状态数据）');
-      }
-    } catch (e) {
-      evolveStatusBox.textContent = '⚠️ 读取失败：' + (e && e.message ? e.message : String(e));
-    } finally {
-      evolveStatusLoading = false;
-      if (evolveRefreshBtn) evolveRefreshBtn.disabled = false;
-    }
-  }
-  if (evolveRefreshBtn) evolveRefreshBtn.addEventListener('click', loadEvolveStatus);
 
   // ===== 设置分类导航：左侧分类切换，右侧显示对应面板 =====
   const settingsTabs = Array.from(document.querySelectorAll('.settings-nav-item[data-settings-tab]'));
@@ -78,7 +42,6 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       pane.classList.toggle('active', on);
     });
     if (tab === 'wechat') openWxTab();
-    if (tab === 'evolve') loadEvolveStatus();
   }
 
   settingsTabs.forEach(function (btn, idx) {

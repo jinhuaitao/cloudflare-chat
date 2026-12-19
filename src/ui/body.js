@@ -33,9 +33,6 @@ export default `</head>
         <button type="button" class="settings-nav-item" id="settingsTabAccess" role="tab" data-settings-tab="access" aria-controls="settingsPaneAccess" aria-selected="false" tabindex="-1">
           <span class="settings-nav-icon" aria-hidden="true">🔐</span><span>访问口令</span>
         </button>
-        <button type="button" class="settings-nav-item" id="settingsTabEvolve" role="tab" data-settings-tab="evolve" aria-controls="settingsPaneEvolve" aria-selected="false" tabindex="-1">
-          <span class="settings-nav-icon" aria-hidden="true">🧬</span><span>自我进化</span>
-        </button>
         <button type="button" class="settings-nav-item" id="settingsTabWechat" role="tab" data-settings-tab="wechat" aria-controls="settingsPaneWechat" aria-selected="false" tabindex="-1">
           <span class="settings-nav-icon" aria-hidden="true">🟢</span><span>微信 ClawBot</span>
           <span id="wxOnlineBadge" class="settings-nav-badge" title="微信通道在线" style="display:none;"></span>
@@ -101,19 +98,6 @@ export default `</head>
             <label class="settings-label" for="accessTokenSetting">访问口令</label>
             <input type="password" id="accessTokenSetting" class="settings-input" placeholder="留空则不发送校验头" autocomplete="off">
             <div class="settings-hint">需与服务端 ACCESS_PASSWORD 一致。口令只保存在本机浏览器，不会上传。</div>
-          </div>
-        </div>
-        <div class="settings-pane" id="settingsPaneEvolve" role="tabpanel" aria-labelledby="settingsTabEvolve" data-settings-pane="evolve">
-          <div class="settings-pane-head">
-            <div class="settings-pane-title">🧬 自我进化（只读）</div>
-            <div class="settings-pane-desc">观测计数、提案与效果回测状态；网页端只读，审批 / 回滚请在 Telegram 发 /evolve 或微信口令</div>
-          </div>
-          <div class="settings-field">
-            <div class="settings-btn-row" style="margin-bottom:8px;">
-              <button type="button" id="evolveRefreshBtn" class="btn">🔄 刷新状态</button>
-            </div>
-            <pre id="evolveStatusBox" class="evolve-status-box">打开本分类后自动加载…</pre>
-            <div class="settings-hint">数据来自 GET /api/evolve/status，与 /api/chat 使用同一套访问口令；只包含聚合计数与提案元数据，不含提问原文与密钥。</div>
           </div>
         </div>
         <div class="settings-pane" id="settingsPaneWechat" role="tabpanel" aria-labelledby="settingsTabWechat" data-settings-pane="wechat">
@@ -226,7 +210,6 @@ export default `</head>
     <div id="kbPreviewView" style="display:none;flex-direction:column;min-height:0;flex:1;">
       <div class="kb-preview-head">
         <button type="button" id="kbPreviewBack" class="btn">← 返回列表</button>
-        <button type="button" id="kbAskBtn" class="btn">💬 在对话中提问</button>
         <div class="kb-preview-meta" id="kbPreviewMeta"></div>
       </div>
       <div id="kbPreviewBody" class="markdown-body kb-preview-body"></div>
@@ -264,13 +247,13 @@ export default `</head>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span id="settingsOnlineBadge" style="display:none;position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 0 2px var(--bg-main);"></span>
         </button>
-        <button class="theme-toggle" id="kbModalToggle" title="知识库文档（只读清单）" aria-label="知识库文档（只读清单）">
+        <button class="theme-toggle" id="kbModalToggle" title="知识库文档（只读清单）">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
         </button>
-        <button class="theme-toggle" id="ttsToggle" title="自动朗读回复" aria-label="自动朗读回复">
+        <button class="theme-toggle" id="ttsToggle" title="自动朗读回复">
           <svg id="ttsIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
         </button>
-        <button class="theme-toggle" id="installBtn" title="安装到桌面 / 主屏幕" aria-label="安装到桌面 / 主屏幕" hidden>
+        <button class="theme-toggle" id="installBtn" title="安装到桌面 / 主屏幕" hidden>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
         </button>
         <button class="theme-toggle" id="themeToggle" title="切换主题">
