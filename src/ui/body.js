@@ -211,6 +211,7 @@ export default `</head>
       <div class="kb-preview-head">
         <button type="button" id="kbPreviewBack" class="btn">← 返回列表</button>
         <div class="kb-preview-meta" id="kbPreviewMeta"></div>
+        <button type="button" id="kbCopyBtn" class="btn" title="复制当前预览正文（Markdown）">复制正文</button>
       </div>
       <div id="kbPreviewBody" class="markdown-body kb-preview-body"></div>
     </div>
@@ -314,29 +315,44 @@ export default `</head>
     </div>
 
     <div class="input-wrapper">
-      <div class="input-box">
+      <div class="input-box" id="inputBox">
+        <div class="attach-bar" id="attachBar" hidden></div>
         <div class="input-top">
-          <textarea id="userInput" placeholder="发送消息，开始探索…" aria-label="消息内容" rows="1"></textarea>
+          <textarea id="userInput" placeholder="发送消息，开始探索…（可粘贴图片或拖入文件）" aria-label="消息内容" rows="1"></textarea>
           <button class="send-btn" id="sendBtn" aria-label="发送消息" title="发送消息" aria-disabled="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"></path></svg>
           </button>
         </div>
 
         <div class="input-bottom">
-          <div class="model-selector-container">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--brand-color)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
-            <span class="model-display-text" id="modelDisplayText">加载中...</span>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.6; pointer-events:none;"><polyline points="6 9 12 15 18 9"></polyline></svg>
-            <select class="model-select" id="modelSelect" aria-label="对话模型">
-              {{MODEL_OPTIONS}}
-            </select>
+          <div class="input-left-tools">
+            <button type="button" class="input-icon-btn" id="attachBtn" title="添加图片或文本文件（也支持粘贴图片 / 拖入文件）" aria-label="添加图片或文本文件">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l8.57-8.57a4 4 0 0 1 5.66 5.66l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+            </button>
+            <button type="button" class="input-icon-btn" id="voiceBtn" title="语音输入" aria-label="语音输入" hidden>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg>
+            </button>
+            <div class="model-selector-container">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--brand-color)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+              <span class="model-display-text" id="modelDisplayText">加载中...</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.6; pointer-events:none;"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              <select class="model-select" id="modelSelect" aria-label="对话模型">
+                {{MODEL_OPTIONS}}
+              </select>
+            </div>
           </div>
           <button class="agent-toggle" id="agentToggle" title="Agent 模式：自主规划并调用 ${AGENT_TOOL_COUNT} 项工具（🔍 搜索 / 📄 网页 / 🌐 维基 / 🐙 GitHub / 🎓 论文 / 🔥 热榜 / 💱 汇率 / 🧮 计算 / 📏 换算 / 🔤 编码 / 🖧 网络 / 🌤 天气 / 🕐 时间），内置 ${PERSONA_COUNT} 位专家（${personaCatalogText('/')}）按提问自动匹配；回答优先查知识库文档；知识库在本端只读，保存文档/记住信息请通过 Telegram 或微信 ClawBot 机器人">🤖 Agent</button>
         </div>
       </div>
+      <input type="file" id="attachInput" multiple accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,.txt,.md,.markdown,.csv,.tsv,.json,.log,.yml,.yaml,.xml,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.java,.go,.rs,.c,.cpp,.h,.hpp,.cs,.php,.rb,.sh,.bash,.zsh,.sql,.html,.htm,.css,.scss,.vue,.svelte,.toml,.ini,.conf" hidden>
       <div class="disclaimer">AI 生成的内容可能不准确，请核实重要信息。</div>
     </div>
   </div>
+</div>
+
+<div class="image-lightbox" id="imageLightbox" hidden role="dialog" aria-modal="true" aria-label="图片预览">
+  <img id="imageLightboxImg" alt="图片预览">
+  <button type="button" class="image-lightbox-close" id="imageLightboxClose" aria-label="关闭图片预览">×</button>
 </div>
 
 `;

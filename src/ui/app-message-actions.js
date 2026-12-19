@@ -116,11 +116,13 @@ export default `  // 给消息挂上操作按钮：朗读（仅 AI）/ 复制（
     if (typeof idx !== 'number' || idx < 0 || idx >= s.messages.length) return;
     const msg = s.messages[idx];
     if (!msg || msg.role !== 'user') return;
-    const text = String(msg.content || '');
+    const text = messageTextOf(msg.content);
     s.messages.splice(idx);
     saveSessions();
     stopSpeaking();
     renderMessages();
+    // v7.53.0：把这条消息附带的图片 / 文件放回输入区，方便改完文字一起重发
+    restoreAttachmentsFromMessage(msg);
     userInput.value = text;
     userInput.dispatchEvent(new Event('input'));
     userInput.focus();
@@ -139,12 +141,14 @@ export default `  // 给消息挂上操作按钮：朗读（仅 AI）/ 复制（
     }
     if (lastUser < 0) return;
 
-    const text = s.messages[lastUser].content;
+    const text = messageTextOf(s.messages[lastUser].content);
+    const oldMsg = s.messages[lastUser];
     s.messages.splice(lastUser);          // 连同这轮的用户提问一起丢弃
     saveSessions();
     stopSpeaking();
     renderMessages();                     // 重渲染，末尾回到上一轮的 AI 回复
 
+    restoreAttachmentsFromMessage(oldMsg);
     userInput.value = text;
     userInput.dispatchEvent(new Event('input'));
     await sendMessage();                  // 复用原发送流程，不改动它的逻辑

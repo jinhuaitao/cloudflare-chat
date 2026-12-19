@@ -17,6 +17,7 @@ export default `  // ===== 知识库只读面板（📚） =====
   const kbPreviewBack = document.getElementById('kbPreviewBack');
   const kbPreviewMeta = document.getElementById('kbPreviewMeta');
   const kbPreviewBody = document.getElementById('kbPreviewBody');
+  const kbCopyBtn = document.getElementById('kbCopyBtn');
   const kbSearchInput = document.getElementById('kbSearchInput');
 
   let kbDocs = [];
@@ -24,6 +25,7 @@ export default `  // ===== 知识库只读面板（📚） =====
   let kbRepaired = 0;
   let kbQuery = '';
   let kbPreviewOpen = false;
+  let kbPreviewRaw = '';
 
   function kbFmtBytes(b) {
     const n = Number(b) || 0;
@@ -157,6 +159,8 @@ export default `  // ===== 知识库只读面板（📚） =====
   // ===== 只读预览正文：点击列表里的文档 → GET /api/kb/doc → Markdown 渲染 =====
   function kbClosePreview() {
     kbPreviewOpen = false;
+    kbPreviewRaw = '';
+    if (kbCopyBtn) kbCopyBtn.disabled = true;
     if (kbPreviewView) kbPreviewView.style.display = 'none';
     if (kbListView) kbListView.style.display = 'flex';
     if (kbPreviewBody) kbPreviewBody.innerHTML = '';
@@ -166,6 +170,8 @@ export default `  // ===== 知识库只读面板（📚） =====
   async function kbOpenPreview(doc) {
     if (!kbPreviewView || !kbListView) return;
     kbPreviewOpen = true;
+    kbPreviewRaw = '';
+    if (kbCopyBtn) kbCopyBtn.disabled = true;
     kbListView.style.display = 'none';
     kbPreviewView.style.display = 'flex';
     if (kbPreviewMeta) kbPreviewMeta.textContent = '正在读取《' + doc.title + '》…';
@@ -190,6 +196,8 @@ export default `  // ===== 知识库只读面板（📚） =====
         kbPreviewMeta.textContent = bits.join(' · ');
       }
       if (kbPreviewBody) {
+        kbPreviewRaw = String(data.content || '');
+        if (kbCopyBtn) kbCopyBtn.disabled = !kbPreviewRaw;
         kbPreviewBody.innerHTML = safeHtml(data.content || '（文档正文为空）');
         if (data.truncated) {
           const note = document.createElement('div');
@@ -230,6 +238,14 @@ export default `  // ===== 知识库只读面板（📚） =====
     kbLoadList();
   });
   if (kbPreviewBack) kbPreviewBack.addEventListener('click', kbClosePreview);
+  if (kbCopyBtn) {
+    kbCopyBtn.disabled = true;
+    kbCopyBtn.addEventListener('click', async function () {
+      if (!kbPreviewRaw) { showToast('当前没有可复制的正文'); return; }
+      const ok = await copyText(kbPreviewRaw);
+      showToast(ok ? '已复制文档正文（Markdown）' : '复制失败，请手动选择文本', ok ? undefined : { danger: true });
+    });
+  }
   if (kbSearchInput) {
     kbSearchInput.addEventListener('input', function () {
       kbQuery = this.value || '';

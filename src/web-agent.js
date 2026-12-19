@@ -1,7 +1,9 @@
 // Web 端 Agent：与 Telegram 共用循环，进度与正文走 SSE（_worker.js 原第 1823-1897 行）
 
 import { SSE_HEADERS } from './constants.js';
-import { tgAgentChat } from './agent/loop.js';
+import { tgAgentChat, tgAgentResume } from './agent/loop.js';
+import { agentLoadResumeState, agentClearResumeState, tgAgentResumeKey } from './agent/resume.js';
+import { lastUserText } from './agent/history.js';
 
 // ==================== Web 端 Agent（v6.6.0，v6.9.3 只读权限分域） ====================
 // 与 Telegram 共用 tgAgentChat（提供联网搜索、网页抓取、计算、天气、时间及知识库只读检索），
@@ -13,6 +15,9 @@ async function handleWebAgent(env, body, ctx) {
   const sid = String(body.session_id || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'default';
   const webChatId = 'web_' + sid;
   const history = Array.isArray(body.messages) ? body.messages : [];
+  // v7.53.0：网页端支持断点续做。前端在暂停消息上点「继续执行」会带 resume:true；
+  // 手动输入「继续」也按续做处理（与 Telegram / 微信一致），找不到断点时给出明确提示。
+  const wantResume = body.resume === true || String(lastUserText(history) || '').trim() === '继续';
   // 专家人格固定「自动」：网页端是公开入口，不做人格选择器，也不读请求体里的 persona ——
   // 每轮由提问内容确定性路由（零额外往返），避免公开页面被传参固定成某个角色。
   const personaId = 'auto';
@@ -67,6 +72,8 @@ async function handleWebAgent(env, body, ctx) {
         persona: personaId,
         ctx: ctx || null,
         channel: 'web',
+        // v7.53.0：暂停时把断点存到 R2（tg_agent_web_<sid>），网页端也能「继续」续做
+        resumeKey: tgAgentResumeKey(webChatId),
         // v6.9.3：Web 端对知识库只读——写入（remember / save_doc / delete_doc）
         // 仅 Telegram / 微信端开放，Web 访客无法污染全局知识库
         kbReadOnly: true,
@@ -82,25 +89,36 @@ async function handleWebAgent(env, body, ctx) {
       };
       try {
         const onProgress = async (text) => { send({ agent_progress: String(text).slice(0, 500) }); };
-        let r = await tgAgentChat(env, noOpTgApi, webChatId, targetModelId, history, true, onProgress, webOpts);
-        if (r.fallback) r = await tgAgentChat(env, noOpTgApi, webChatId, targetModelId, history, false, onProgress, webOpts);
+        let r = null;
+        if (wantResume) {
+          const saved = await agentLoadResumeState(env, webChatId).catch(() => null);
+          if (saved) {
+            r = await tgAgentResume(env, noOpTgApi, webChatId, saved, onProgress, webOpts);
+          } else if (body.resume === true) {
+            r = { error: '⚠️ 没有可继续的任务（断点可能已过期或已完成），请重新提问。' };
+          }
+        }
+        if (!r) {
+          r = await tgAgentChat(env, noOpTgApi, webChatId, targetModelId, history, true, onProgress, webOpts);
+          if (r.fallback) r = await tgAgentChat(env, noOpTgApi, webChatId, targetModelId, history, false, onProgress, webOpts);
+        }
+        // 本轮结束（完成或出错）就清掉断点；暂停时保留给下一次「继续」使用
+        if (r && !r.paused) {
+          try { await agentClearResumeState(env, webChatId); } catch (e) {}
+        }
         // 本轮由哪位专家处理：正文流式推完后进度条会收起，补一条可留存的摘要，
         // 前端把它插到消息顶部（与 Telegram/微信进度条里的角色信息对齐）。
         if (r && r.personaTrace && !r.error) send({ agent_persona: { trace: r.personaTrace, detail: r.personaDetail || null } });
+        if (r && r.paused) send({ agent_paused: true });
         if (r.error) {
           send({ agent_error: r.error });
         } else if (r.paused && r.text) {
-          // v7.5.0：网页端没有「继续」指令，把机器人端的断点续做提示换成网页端可执行的说法，
-          // 否则用户会照着"发送「继续」"在输入框里发一句"继续"，却什么都不会发生。
-          const t = String(r.text)
-            .replace(/⏸️ 任务较长，已暂停并保存进度，发送「继续」让我接着做。/, '⏸️ 这一步比较费时，已到网页端单轮时间上限。以下是已经查到的部分：')
-            .replace(/⏸️ 推理步数已用尽，进度已保存，发送「继续」让我接着做。/, '⏸️ 推理步数已用尽。以下是已经查到的部分：')
-            // 兜底：以后循环侧再改暂停文案，也不能把「发送继续」的指引原样漏给没有续做能力的网页端
-            .replace(/发送「继续」让我接着做。?/g, '');
+          // v7.53.0：网页端已支持续做（前端收到 agent_paused 后显示「继续执行」按钮），
+          // 暂停文案保持循环侧原文，不再改写成「网页端不支持断点续做」。
+          const t = String(r.text);
           for (let i = 0; i < t.length; i += 2000) {
             send({ choices: [{ delta: { content: t.slice(i, i + 2000) } }] });
           }
-          send({ choices: [{ delta: { content: '\n\n> 网页端不支持断点续做，可以把问题拆小一些，或补充更具体的范围后重问。' } }] });
         } else if (r.streamed) {
           // 正文已经在流式过程中逐字推完了，这里什么都不用补，直接收尾
         } else if (r.text) {

@@ -27,6 +27,9 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
   const SEND_KEY_KEY = 'cfchat_send_key';
   let sendKeyMode = localStorage.getItem(SEND_KEY_KEY) === 'ctrl' ? 'ctrl' : 'enter';
 
+  // v7.53.0：待发送附件（图片 / 文本文件）。放在状态分片里，输入框发送按钮与附件栏共用。
+  let pendingAttachments = [];
+
   // v6.9.5：切换 / 新建 / 删除当前会话前若正在流式输出，先主动中止旧流，防止跨会话串写
   function abortActiveStream() {
     if (isCurrentlyStreaming && currentAbortController) {
@@ -116,7 +119,7 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
   }
 
   function updateSendButton() {
-    const canSend = userInput.value.trim().length > 0;
+    const canSend = userInput.value.trim().length > 0 || pendingAttachments.length > 0;
     sendBtn.classList.toggle('active', canSend && !isCurrentlyStreaming);
     sendBtn.setAttribute('aria-disabled', String(!canSend && !isCurrentlyStreaming));
     const label = isCurrentlyStreaming ? '停止生成' : '发送消息';
@@ -173,6 +176,40 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
     renderSessionList();
   }
 
+  // 图片 data URL 体积大，localStorage 可能写满：从最旧的消息开始剥离图片后重试，
+  // 当前会话最近 keepLastImages 张尽量保留；极端情况下全部剥离，绝不因图片导致会话丢失。
+  function stripImagesForStorage(keepLastImages) {
+    var kept = 0;
+    var changed = false;
+    for (var si = sessions.length - 1; si >= 0; si--) {
+      var s = sessions[si];
+      var msgs = (s && s.messages) || [];
+      for (var mi = 0; mi < msgs.length; mi++) {
+        var m = msgs[mi];
+        if (!m) continue;
+        if (Array.isArray(m.images) && m.images.length) {
+          if (s.id === currentSessionId && kept < keepLastImages) {
+            kept += m.images.length;
+            continue;
+          }
+          delete m.images;
+          changed = true;
+        }
+        if (Array.isArray(m.content)) {
+          var hasImg = false;
+          for (var pi = 0; pi < m.content.length; pi++) {
+            if (m.content[pi] && m.content[pi].type === 'image_url') { hasImg = true; break; }
+          }
+          if (hasImg) {
+            m.content = messageTextOf(m.content);
+            changed = true;
+          }
+        }
+      }
+    }
+    return changed;
+  }
+
   function saveSessions() {
     try {
       for (var i = 0; i < sessions.length; i++) {
@@ -181,7 +218,18 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
           sessions[i].messages = msgs.slice(msgs.length - MAX_STORE_MSGS);
         }
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+        return;
+      } catch (quotaErr) {
+        if (stripImagesForStorage(2)) {
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions)); return; } catch (e2) {}
+        }
+        if (stripImagesForStorage(0)) {
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions)); return; } catch (e3) {}
+        }
+        throw quotaErr;
+      }
     } catch (e) {}
   }
 
@@ -387,5 +435,27 @@ export default `  // 会话本地存储：v6.1 起改用 cfchat_sessions；旧 k
     });
     renderAgentToggle();
   }
+
+  // v7.53.0：多标签页同步。另一个标签页保存会话（发消息 / 重命名 / 删除 / 导入）后，
+  // 本页通过 storage 事件刷新列表与当前会话；正在流式输出时不打断。
+  window.addEventListener('storage', function (e) {
+    if (!e || e.key !== STORAGE_KEY) return;
+    if (isCurrentlyStreaming) return;
+    if (e.newValue == null) {
+      // 另一个标签页清空了全部本地对话
+      if (sessions.length) { sessions = []; createNewSession(); }
+      return;
+    }
+    const next = loadSessions();
+    if (!Array.isArray(next)) return;
+    sessions = next;
+    if (!sessions.some(function (s) { return s.id === currentSessionId; })) {
+      if (sessions.length) switchSession(sessions[0].id);
+      else renderSessionList();
+      return;
+    }
+    renderSessionList();
+    renderMessages();
+  });
 
 `;

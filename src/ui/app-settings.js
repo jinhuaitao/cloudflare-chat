@@ -111,7 +111,17 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       lines.push('## ' + who + (m.t ? ' · ' + settingsFmtDateTime(m.t) : ''));
       lines.push('');
       if (m.personaTrace) lines.push('> ' + m.personaTrace);
-      lines.push(String(m.content || ''));
+      lines.push(messageTextOf(m.content));
+      const imgs = Array.isArray(m.images) ? m.images : messageImagesOf(m.content);
+      if (imgs.length) lines.push('', '（附 ' + imgs.length + ' 张图片；Markdown 导出不含图片数据）');
+      const files = Array.isArray(m.files) ? m.files : [];
+      if (files.length) {
+        const fence = String.fromCharCode(96).repeat(3);
+        for (let fi = 0; fi < files.length; fi++) {
+          const f = files[fi] || {};
+          lines.push('', '【附件：' + (f.name || '文件') + '】', '', fence, String(f.text || ''), fence);
+        }
+      }
       lines.push('');
     });
     return lines.join('\\n');
@@ -176,12 +186,38 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       if (!m || typeof m !== 'object') continue;
       const role = m.role === 'assistant' ? 'assistant' : (m.role === 'user' ? 'user' : '');
       if (!role) continue;
-      const content = typeof m.content === 'string' ? m.content : String(m.content == null ? '' : m.content);
-      if (!content) continue;
-      const item = { role: role, content: content };
+      const text = messageTextOf(m.content);
+      // v7.53.0：兼容多模态消息（content 数组）与图片 / 文件附件字段，逐项校验并夹取上限
+      const imgs = [];
+      const rawImgs = Array.isArray(m.images) ? m.images : messageImagesOf(m.content);
+      for (let ii = 0; ii < rawImgs.length && imgs.length < 4; ii++) {
+        const u = String(rawImgs[ii] || '');
+        if (!u || u.length > 3 * 1024 * 1024) continue;
+        if (!/^data:image\\/(png|jpe?g|webp|gif|bmp);base64,/i.test(u) && !/^https?:\\/\\//i.test(u)) continue;
+        imgs.push(u);
+      }
+      const files = [];
+      if (role === 'user' && Array.isArray(m.files)) {
+        for (let fi = 0; fi < m.files.length && files.length < 2; fi++) {
+          const f = m.files[fi];
+          if (!f || typeof f !== 'object') continue;
+          const ft = String(f.text == null ? '' : f.text);
+          if (!ft) continue;
+          files.push({
+            name: String(f.name || '附件').replace(/[\\r\\n]+/g, ' ').slice(0, 80),
+            text: ft.slice(0, 8000),
+            size: Number(f.size) || ft.length,
+          });
+        }
+      }
+      if (!text && !imgs.length && !files.length) continue;
+      const item = { role: role, content: text };
+      if (imgs.length) item.images = imgs;
+      if (files.length) item.files = files;
       if (typeof m.t === 'number' && isFinite(m.t)) item.t = m.t;
       if (role === 'assistant' && typeof m.personaTrace === 'string' && m.personaTrace) item.personaTrace = m.personaTrace;
       if (role === 'assistant' && m.personaDetail && typeof m.personaDetail === 'object') item.personaDetail = m.personaDetail;
+      if (role === 'assistant' && m.paused) item.paused = true;
       msgs.push(item);
     }
     if (!msgs.length) return null;
