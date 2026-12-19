@@ -947,10 +947,13 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
     }
 
     if (cmd && cmd.cmd === '/status') {
-      const useAgentNow = await agentGetMode(env, chatId);
-      const curPersona = await agentGetPersona(env, chatId);
-      const st = await memoryStats(env, chatId);
-      const hist = await tgGetHistory(env, chatId);
+      // v7.52.0：四个互不依赖的状态读取并行（旧版串行等 4 个 R2 往返）
+      const [useAgentNow, curPersona, st, hist] = await Promise.all([
+        agentGetMode(env, chatId),
+        agentGetPersona(env, chatId),
+        memoryStats(env, chatId),
+        tgGetHistory(env, chatId),
+      ]);
       await sendReply(
         `📊 微信 ClawBot 运行状态\n`
         + `────────────\n`
@@ -977,10 +980,14 @@ async function processWechatMessage(env, creds, rawMsg, ctx) {
     }
 
     if (cmd && cmd.cmd === '/kb') {
-      const st = await memoryStats(env, chatId);
+      // v7.52.0：记忆统计与文档列表并行（旧版串行等两个 R2 往返）
+      const [st, docsText] = await Promise.all([
+        memoryStats(env, chatId),
+        toolListDocs(env, { verify: true }),
+      ]);
       let text = '📚 知识库总览（三端实时自动同步）\n────────────\n';
       text += `🧠 三层记忆：L1 ${st.l1Items} 个话题 / ${st.l1Pins} 条固定｜L2 ${st.l2} 条｜L3 ${st.l3} 条（发「记忆」查看）\n\n`;
-      text += await toolListDocs(env, { verify: true });
+      text += docsText;
       text += '\n\n💡 快捷操作：\n• 直接在微信发送文件（.docx/.xlsx/.pptx/.pdf/.md/.txt/.csv/代码）即可【自动整理入库】\n• 发「整理知识库 标题」可将刚聊的内容自动整理入库\n• 发「读取文档 标题」查看内容 | 发「删除文档 标题」删除';
       await sendReply(text, true);
       return { processed: true };

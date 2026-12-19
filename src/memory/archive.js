@@ -66,6 +66,21 @@ export async function arPush(env, chatId, records) {
   return { added: recs.length, total, persisted };
 }
 
+// v7.52.0：归档正文的小写副本按原文缓存。rankArchive 每轮对最多 400 条归档做
+// toLowerCase + 分词 indexOf，而归档条目只增不改，小写副本可以跨轮复用；
+// 有界（满 1000 条整体清空）避免 isolate 内存缓慢增长。
+const AR_LOWER_CACHE_MAX = 1000;
+const arLowerCache = new Map();
+function arLowerText(text) {
+  const key = String(text == null ? '' : text);
+  const hit = arLowerCache.get(key);
+  if (hit !== undefined) return hit;
+  const v = key.toLowerCase();
+  if (arLowerCache.size >= AR_LOWER_CACHE_MAX) arLowerCache.clear();
+  arLowerCache.set(key, v);
+  return v;
+}
+
 // 归档检索：2-gram 词面命中数打分，只返回最相关的几条（归档只做"想起来"的钩子，
 // 不做全文精读，真正的精读交给 read_doc / memory search 的结果引导）。
 export function rankArchive(items, query, limit) {
@@ -73,7 +88,7 @@ export function rankArchive(items, query, limit) {
   if (!qTokens.length || !Array.isArray(items) || !items.length) return [];
   const scored = [];
   for (const it of items) {
-    const lower = String(it.text || '').toLowerCase();
+    const lower = arLowerText(it.text);
     let score = 0;
     let hitLong = 0;
     for (const t of qTokens) {

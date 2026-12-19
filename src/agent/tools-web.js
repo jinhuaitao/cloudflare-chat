@@ -347,23 +347,15 @@ function htmlToStructuredText(html) {
   // 逐标签剥离。旧版用一条 `<(?:script|style|…|head)[\s\S]*?<\/(?:script|style|…|head)>`
   // 跨标签清理：闭标签是 6 选 1，遇到 `<head><style>…</style>` 会在 `</style>` 处提前收尾，
   // 其后的 `<meta>`/`<link>` 残留尚可，但若页面把正文放在被误判的区间里就会整段丢失。
-  s = s.replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
-    .replace(/<canvas[\s\S]*?<\/canvas>/gi, ' ')
-    .replace(/<template[\s\S]*?<\/template>/gi, ' ')
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<title[\s\S]*?<\/title>/gi, ' ')
-    .replace(/<meta[^>]*>/gi, ' ')
-    .replace(/<link[^>]*>/gi, ' ');
+  // v7.52.0：同一组块级标签合并成一条带反向引用的正则（闭标签必须与开标签同名），
+  // 大页面少扫 8 遍全文；`<meta>`/`<link>` 也合并为一条。
+  s = s.replace(/<(script|style|svg|canvas|template|iframe|noscript|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<(?:meta|link)\b[^>]*>/gi, ' ');
   s = s.replace(/<pre[^>]*>\s*<code[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_, c) => '\n```\n' + c.replace(/<[^>]*>/g, '').trim() + '\n```\n');
   s = s.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, c) => '\n```\n' + c.replace(/<[^>]*>/g, '').trim() + '\n```\n');
   s = s.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_, c) => '`' + c.replace(/<[^>]*>/g, '').trim() + '`');
-  s = s.replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, (_, c) => '\n# ' + c.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() + '\n');
-  s = s.replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, (_, c) => '\n## ' + c.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() + '\n');
-  s = s.replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, (_, c) => '\n### ' + c.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() + '\n');
-  s = s.replace(/<h4[^>]*>([\s\S]*?)<\/h4>/gi, (_, c) => '\n#### ' + c.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() + '\n');
+  // v7.52.0：h1~h4 合成一次扫描（旧版 4 条正则各扫一遍全文，输出逐字节一致）
+  s = s.replace(/<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl, c) => '\n' + '#'.repeat(Number(lvl)) + ' ' + c.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() + '\n');
   s = s.replace(/<a[^>]*\bhref\s*=\s*["'](https?:\/\/[^"'\s>]{4,160})["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, inner) => {
     const label = inner.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
     if (!label || label.length > 80) return ' ' + label + ' ';
@@ -377,7 +369,8 @@ function htmlToStructuredText(html) {
   s = s.replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
     .replace(/&#(\d+);/g, (_, n) => { try { return String.fromCodePoint(parseInt(n, 10)); } catch (e) { return ''; } });
-  s = s.replace(/[ \t]+/g, ' ').replace(/\n[ \t]+/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // v7.52.0：空白折叠从 4 遍全文扫描收敛到 3 遍（首尾去空格合并为一次匹配）
+  s = s.replace(/[ \t]+/g, ' ').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
   // 空壳页面：正文几乎没有，但 meta description 常有干货，补上避免只剩一个标题
   if (s.length < 200 && description && s.indexOf(description) === -1) {
@@ -904,20 +897,33 @@ async function toolWebSearch(query, count, deepRead, env) {
     const previewRemainMs = remain() - 400;
     if (wantDeep && out.length > 0 && previewRemainMs >= 1200) {
       const previewTimeout = Math.min(4200, previewRemainMs);
+      // v7.52.0：预读最多阻塞 2.5 秒（SEARCH_PREVIEW_WAIT_MS 可调），不再把整次搜索拖到 4 秒以上。
+      // 搜索结果此时已经拿到，慢页面不该拖住首字；没赶上的抓取继续在后台跑完并写入页面缓存，
+      // 后续 web_fetch 或下一轮搜索可直接命中（0ms）。
+      const previewWait = Math.min(clampInt(env && env.SEARCH_PREVIEW_WAIT_MS, 200, 4200, 2500), previewRemainMs);
       const topTargets = out.slice(0, 2).filter(r => {
         try { return !isBlockedFetchHost(new URL(r.url).hostname); } catch (e) { return false; }
       });
       if (topTargets.length) {
-        const previews = await Promise.all(topTargets.map(async (item, idx) => {
+        const previews = new Array(topTargets.length).fill('');
+        const tasks = topTargets.map(async (item, idx) => {
           try {
             const pRes = await getOrFetchPageText(item.url, previewTimeout);
             if (pRes && pRes.text && pRes.text.length >= 60) {
-              return `【结果 ${idx + 1} 正文速览（已缓存，如需阅读全文可对 ${item.url} 调用 web_fetch 并传 offset=1100）】\n`
+              previews[idx] = `【结果 ${idx + 1} 正文速览（已缓存，如需阅读全文可对 ${item.url} 调用 web_fetch 并传 offset=1100）】\n`
                 + pRes.text.slice(0, 1100) + (pRes.text.length > 1100 ? '…' : '');
             }
           } catch (e) {}
-          return '';
-        }));
+        });
+        let previewTimer = null;
+        try {
+          await Promise.race([
+            Promise.all(tasks),
+            new Promise(resolve => { previewTimer = setTimeout(resolve, previewWait); }),
+          ]);
+        } finally {
+          if (previewTimer) clearTimeout(previewTimer);
+        }
         const validPreviews = previews.filter(Boolean);
         if (validPreviews.length) {
           text += '\n' + validPreviews.join('\n\n');

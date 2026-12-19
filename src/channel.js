@@ -216,20 +216,45 @@ function resolveModelKey(models, value) {
   return entry ? entry.key : null;
 }
 
-// 提取共用的 AI 请求构建逻辑 (DRY原则)
-// v7.1.0：采用 Round-Robin 均匀轮询多 Key，并暴露 channelKeys 供上游 429/5xx 时自动切 Key 重试
-function buildAIRequest(env, requestedModel, messagesArray, isStream, tools, opts) {
+// 解析「请求的模型 → 实际通道」：模型白名单、兜底默认通道与错误文案只在这里维护一份。
+// buildAIRequest（构建完整请求体）与 probeChannel（轻量探测是否生图通道）共用。
+function resolveChannel(env, requestedModel) {
   const { models, modelMap, byId } = getChannelConfig(env);
-
   if (models.length === 0) {
     return { error: "未配置任何可用模型。请在 Worker 的环境变量中设置 API_URL_1 / API_KEY_1 / MODEL_1（或 API_URL / API_KEY / MODEL），保存后重新部署一次。" };
   }
-
   const found = findModelEntry(models, requestedModel) || models[0];
   const channel = modelMap.get(found.key);
   if (!channel || !channel.url) return { error: `模型 ${found.id} 对应的 API_URL 未配置或异常` };
+  return { models, modelMap, byId, found, channel };
+}
 
-  const selectedKey = channel.key;
+// v7.52.0：轻量通道探测。只判断「有没有可用通道 / 是否生图通道」，不构建 payload、
+// 不映射整段历史消息、也不消耗多 Key 轮询位。
+// 旧版 Web /api/chat 在分派给 Agent 之前先调 buildAIRequest 把全部历史消息重新映射成
+// payload（Agent 路径随即丢弃这份结果），tgAgentChat 每轮又为生图探测再构建一次；
+// 公开入口的 messages 最多 40 条、每条可达 2 万字符，这份重复构建纯属浪费。
+function probeChannel(env, requestedModel) {
+  const r = resolveChannel(env, requestedModel);
+  if (r.error) return { error: r.error };
+  const apiUrl = r.channel.url;
+  return {
+    key: r.channel.key,
+    id: r.channel.id,
+    apiUrl,
+    isImageAPI: apiUrl.includes('images/generations'),
+    isModelScope: /api-inference\.modelscope\.(cn|ai)/i.test(apiUrl),
+  };
+}
+
+// 提取共用的 AI 请求构建逻辑 (DRY原则)
+// v7.1.0：采用 Round-Robin 均匀轮询多 Key，并暴露 channelKeys 供上游 429/5xx 时自动切 Key 重试
+function buildAIRequest(env, requestedModel, messagesArray, isStream, tools, opts) {
+  const resolved = resolveChannel(env, requestedModel);
+  if (resolved.error) return { error: resolved.error };
+  const { byId, found, channel } = resolved;
+
+  const selectedKey = found.key;
   const upstreamModel = channel.id;
   const apiUrl = channel.url;
 
@@ -350,6 +375,7 @@ function buildAIRequest(env, requestedModel, messagesArray, isStream, tools, opt
 export {
   getChannelConfig,
   resolveModelKey,
+  probeChannel,
   buildAIRequest,
   resetChannelConfigCache,
   markKeyCooldown,

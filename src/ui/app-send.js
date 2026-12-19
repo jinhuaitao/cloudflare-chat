@@ -1,5 +1,27 @@
 // 发送与流式接收：Agent 进度与可折叠工具轨迹胶囊、重试、中断处理（内嵌页面分片；只允许字符串导出）
-export default `  async function sendMessage() {
+export default `  // >>> streaming-markdown-cut（v7.52.0）
+  // 流式 Markdown 增量渲染的切分点：返回最后一个「代码围栏之外的空行」之后的字符位置。
+  // 该位置之前的内容在 append-only 的流式输出里不会再变，可以只渲染一次并缓存 HTML；
+  // 每次刷新只重新解析最后一个未完成块 —— 长回答的整段重解析从 O(n²) 降到 O(n)。
+  function findStreamingMarkdownCut(md) {
+    const s = String(md || '');
+    const fenceMark = String.fromCharCode(96).repeat(3);
+    let fence = false;
+    let cut = 0;
+    let lineStart = 0;
+    const n = s.length;
+    for (let i = 0; i <= n; i++) {
+      if (i !== n && s.charCodeAt(i) !== 10) continue;
+      const line = s.slice(lineStart, i).trim();
+      if (line.indexOf(fenceMark) === 0 || line.indexOf('~~~') === 0) fence = !fence;
+      else if (!fence && line === '' && i < n - 1) cut = i + 1;
+      lineStart = i + 1;
+    }
+    return cut;
+  }
+  // <<< streaming-markdown-cut
+
+  async function sendMessage() {
     const text = userInput.value.trim(); 
     if (!text && !isCurrentlyStreaming) return;
     
@@ -56,6 +78,8 @@ export default `  async function sendMessage() {
 
     let aiContent = '';
     let reasoningContent = '';
+    // v7.52.0：流式渲染缓存（已闭合稳定块的 HTML 只渲染一次；重置流时清空）
+    let streamRender = { cut: 0, prefix: '', html: '' };
     const rWrap = bubble.querySelector('.reasoning');
 
     try {
@@ -113,11 +137,30 @@ export default `  async function sendMessage() {
       const cursorHtml = '<span style="display:inline-block; width:6px; height:18px; background:var(--brand-color); animation:typing 1s infinite; vertical-align:middle; margin-left:4px; border-radius:2px;"></span>';
       const typingHtml = '<div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div>';
 
+      // v7.52.0：流式 Markdown 增量渲染。稳定前缀（已闭合的空行分块）只解析并清洗一次，
+      // 后续刷新只重解析最后一个未完成块；收尾时仍用整段 safeHtml 做最终渲染，
+      // 因此最终结果与静态渲染逐字节一致（流式期间个别松散列表的间距可能在收尾时归位）。
+      function renderStreamingMarkdown(md) {
+        const cut = findStreamingMarkdownCut(md);
+        if (cut <= 0) return safeHtml(md);
+        if (cut < streamRender.cut || !md.startsWith(streamRender.prefix)) {
+          streamRender = { cut: 0, prefix: '', html: '' };
+        }
+        if (cut > streamRender.cut) {
+          streamRender.html += safeHtml(md.slice(streamRender.cut, cut));
+          streamRender.cut = cut;
+          streamRender.prefix = md.slice(0, cut);
+        }
+        return streamRender.html + safeHtml(md.slice(streamRender.cut));
+      }
+
       function scheduleUpdateUI(force = false) {
         const now = Date.now();
         // v7.49.0：流式正文越长，整段 Markdown 重新解析 + XSS 清洗越贵（O(n²) 总开销）。
         // 短文本保持 60ms 的顺滑节奏，超过 2K / 6K 字符后分别放宽到 90ms / 150ms，
         // 手机端不再每帧重排整篇长回答；收尾时 force=true 仍会立即渲染最终结果。
+        // v7.52.0：配合增量渲染后，单次刷新成本只与「最后一个未完成块」有关，
+        // 长回答即使高频刷新也不会整段重解析。
         const len = aiContent.length;
         const minInterval = len > 6000 ? 150 : (len > 2000 ? 90 : 60);
         if (!force && now - lastRenderTime < minInterval) return;
@@ -141,7 +184,7 @@ export default `  async function sendMessage() {
           // 旧版在这里塞了一句蓝色「深度思考中」占位，与新思考胶囊的标题重复，且位置落在
           // 工具轨迹下方，读起来像回答结束又冒出一句状态。
           if (aiContent) {
-            tBox.innerHTML = safeHtml(aiContent) + (isCurrentlyStreaming ? cursorHtml : '');
+            tBox.innerHTML = renderStreamingMarkdown(aiContent) + (isCurrentlyStreaming ? cursorHtml : '');
           } else if (isCurrentlyStreaming && !tBox.querySelector('.typing-indicator')) {
             tBox.innerHTML = typingHtml;
           }
@@ -255,6 +298,7 @@ export default `  async function sendMessage() {
       function resetStreamedText() {
         aiContent = '';
         reasoningContent = '';
+        streamRender = { cut: 0, prefix: '', html: '' };
         resetReasoning();
         tBox.innerHTML = typingHtml;
         if (agentProgressEl) showAgentProgress(agentProgressBase || '🤖 Agent 正在继续…');
@@ -279,6 +323,7 @@ export default `  async function sendMessage() {
       function resetStreamUI() {
         aiContent = '';
         reasoningContent = '';
+        streamRender = { cut: 0, prefix: '', html: '' };
         gotDone = false;
         agentToolSteps.length = 0;
         if (agentTraceEl && agentTraceEl.parentNode) agentTraceEl.parentNode.removeChild(agentTraceEl);

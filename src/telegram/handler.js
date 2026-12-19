@@ -649,11 +649,15 @@ export async function handleTgWebhook(request, env, ctx) {
           }
 
           if (cmd && cmd.cmd === '/kb') {
-            const st = await memoryStats(env, chatId);
+            // v7.52.0：记忆统计与文档列表互不依赖，并行读取（旧版串行等两个 R2 往返）
+            const [st, docsText] = await Promise.all([
+              memoryStats(env, chatId),
+              toolListDocs(env, { verify: true }),
+            ]);
             let text = '📚 知识库总览\n\n';
             text += '🧠 三层记忆：L1 工作记忆 ' + st.l1Items + ' 个话题 / ' + st.l1Pins + ' 条固定；'
               + 'L2 长期记忆 ' + st.l2 + ' 条；L3 归档 ' + st.l3 + ' 条（/memory 查看，/forget 关键词 删除）\n\n';
-            text += await toolListDocs(env, { verify: true });
+            text += docsText;
             text += '\n\n💡 快捷操作：\n'
               + '• /savekb [标题] —— 把最近这段对话自动整理成结构化文档入库\n'
               + '• /readdoc 标题关键词 —— 精读某篇文档全文\n'
@@ -1070,8 +1074,10 @@ export async function handleTgWebhook(request, env, ctx) {
             }
           }
 
+          // v7.52.0：占位消息删除不阻塞回复发送 —— 旧版先 await deleteMessage 再 sendMessage，
+          // 每条回复在关键路径上白等一个 Telegram 网络往返；现在两个请求背靠背发出（删除先发）。
           if (pendingMsgId) {
-            await tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
+            tgApi('deleteMessage', { chat_id: chatId, message_id: pendingMsgId }).catch(() => {});
           }
 
           if (agentErr) {

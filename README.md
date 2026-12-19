@@ -1,12 +1,12 @@
 <div align="center">
 
-# ⚡ Cloudflare-Chat `v7.50.0`
+# ⚡ Cloudflare-Chat `v7.52.0`
 
 **一个 Worker，跑通 Web / Telegram / 微信三端 AI 对话**
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jinhuaitao/cloudflare-chat)
 ![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js)
-![Tests](https://img.shields.io/badge/tests-628%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-641%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 零依赖 · 流式 SSE · PWA 离线 · R2 持久化 · 单 Worker 全栈
@@ -86,6 +86,7 @@ flowchart LR
 | `WX_ADMIN_SECRET` | 微信绑定 / 解绑管理员密钥 | 回退 `ACCESS_PASSWORD` |
 | `BRAVE_API_KEY` | 官方搜索 API（不填走零密钥多后端） | — |
 | `AGENT_MAX_STEPS` / `AGENT_CONTEXT_BUDGET` | 覆盖人格默认预算 | 按人格 |
+| `SEARCH_PREVIEW_WAIT_MS` | `web_search` 自动预读最多等待毫秒数（搜索结果先返回，慢页面后台继续预热缓存） | 2500 |
 | `EVO_ENABLED` / `EVO_ADMIN_CHAT_ID` | 进化开关与审批管理员 | 开启 / 未配 |
 | `RATE_LIMIT_PER_MIN` | 单 IP Web 请求限流 | 60 |
 | `API_RETRY_MAX_ATTEMPTS` | 上游 429/限流/5xx 最大尝试次数（自动轮换多 Key 并退避） | 按 Key 数 5~10 |
@@ -104,8 +105,9 @@ flowchart LR
 cp .dev.vars.example .dev.vars   # 本地密钥
 npx wrangler dev                 # http://localhost:8787
 npm run verify                   # 一致性检查 + 全量回归
-npm test  # 628 个用例
+npm test  # 641 个用例
 npm run check                    # 版本号 / 语法 / 演示页 / 用例数
+npm run bench:cpu                # 每轮 CPU 热路径基准（可选）
 npm run build:tts-demo           # 重新生成 TTS 演示页
 ```
 

@@ -32,7 +32,7 @@
 // 6) 断点续做保留只读权限位：恢复后不会突然多出写入工具；
 // 7) 进度文案带步数与耗时，长任务可感知。
 
-import { buildAIRequest } from '../channel.js';
+import { buildAIRequest, probeChannel } from '../channel.js';
 import { runImageRequest } from '../image-task.js';
 import { parseDSMLToolCalls, stripDSMLBlocks } from './dsml.js';
 import { truncateToolResult, parseToolArguments, toolCallSignature,
@@ -213,13 +213,19 @@ async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTool
   // 生图模型直通：文生图通道（含 ModelScope 异步任务）不应进 ReAct 循环当对话用，
   // 否则 POST 只返回 task_id / data[]，被解析成空内容 → 「连续两次没有返回有效内容」。
   // 这里在加载记忆/知识库之前就探测并短路，走统一的生图请求分支。
-  const imageProbe = buildAIRequest(env, targetModelId, [{ role: 'user', content: query }], false, undefined, { advanceKey: false });
+  // v7.52.0：探测走轻量 probeChannel（不构建 payload、不消耗多 Key 轮询位），
+  // 确认是生图通道后才构建真正的请求体。
+  const imageProbe = probeChannel(env, targetModelId);
   if (imageProbe && !imageProbe.error && imageProbe.isImageAPI) {
     try {
       if (typeof onProgress === 'function') {
         Promise.resolve(onProgress('🎨 正在生成图片，请稍候…', true)).catch(() => {});
       }
-      const imageResult = await runImageRequest({ cfg: imageProbe, env });
+      const imageCfg = buildAIRequest(env, targetModelId, [{ role: 'user', content: query }], false, undefined, { advanceKey: false });
+      if (imageCfg && imageCfg.error) {
+        return { text: '⚠️ ' + imageCfg.error, usedTools: false, isImage: true };
+      }
+      const imageResult = await runImageRequest({ cfg: imageCfg, env });
       const text = imageResult.url
         ? '[🖼️ 点击查看生成的图片](' + imageResult.url + ')'
         : (imageResult.text || ('⚠️ ' + (imageResult.error || '图片生成失败')));

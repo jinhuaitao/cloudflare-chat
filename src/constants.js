@@ -19,6 +19,21 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.52.0：全链路提速（详见 PERFORMANCE-ANALYSIS.md）——
+//   1) Web 首页 HTML 渲染缓存 + ETag/304：重复打开页面只回 304（不再重传 19 万字符整页），
+//      模型串不变时整页字符串零拷贝复用；
+//   2) Web Agent 请求先走轻量 probeChannel 再分派，不再为随后被丢弃的结果构建整份 payload
+//      （tgAgentChat 的生图探测同样改为轻量探测，不消耗多 Key 轮询位）；
+//   3) 前端流式 Markdown 增量渲染：已闭合稳定块只解析一次并缓存 HTML，每次刷新只重解析
+//      最后一个未完成块（长回答送入解析的字符量降到朴素整段重解析的约 5%）；
+//   4) Telegram 占位消息删除与回复发送重叠（少等一个网络往返）；微信 /status、/kb 与
+//      Telegram /kb 并行读取 R2；
+//   5) ModelScope 生图轮询首个周期拆成 1.5+2.5+2+2 秒四段快查（合计仍是一个 8 秒周期，
+//      之后与旧版网格重合），几秒完成的任务更早拿到结果；
+//   6) web_search 预读等待上限 2.5 秒（SEARCH_PREVIEW_WAIT_MS 可调），慢页面不再拖住
+//      搜索结果，没赶上的抓取继续在后台跑完并预热页面缓存；
+//   7) rankArchive 归档正文小写副本按原文缓存；htmlToStructuredText 合并块级标签 / h1~h4 /
+//      空白折叠正则，少扫多遍全文；新增 scripts/bench-cpu.mjs 每轮 CPU 基准。
 // 7.50.0：Web 端设置中心改版——设置弹窗改为「左侧分类导航 + 右侧面板」两栏布局
 //   （通用 / 外观 / 对话数据 / 访问口令 / 微信 ClawBot 五个分类，支持方向键与 Home/End 切换、
 //   移动端导航自动折叠为顶部横向标签）；原独立的「微信 ClawBot 通道管理」弹窗与侧栏微信按钮
@@ -254,7 +269,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.50.0';
+const APP_VERSION = '7.52.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',
