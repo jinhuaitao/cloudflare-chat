@@ -19,17 +19,6 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
-// 7.53.0：Web 端完善——
-//   1) 多模态输入：回形针选择 / 粘贴图片 / 拖拽文件；图片自动压缩（最长边 1280、JPEG 0.85）、
-//      文本文件（.txt/.md/.csv/.json/代码等，单文件 ≤8000 字符、最多 2 个）随消息发送；
-//      用户气泡显示图片缩略图（点击灯箱放大）与文件标签，编辑/重新生成/失败重试会还原附件；
-//      导出 Markdown 附文件正文与图片提示，导入校验图片/附件字段，localStorage 配额不足时
-//      自动从最旧消息剥离图片重试；
-//   2) 语音输入：Web Speech API 麦克风按钮（不支持时隐藏），识别结果追加到输入框；
-//   3) 网页端断点续做：暂停时保存断点到 R2（tg_agent_web_<sid>），气泡底部出现「继续执行」按钮，
-//      点击带 resume:true 续做；手动输入「继续」同样按续做处理；完成/出错后清理断点；
-//   4) 会话列表显示消息数与最近时间（同日 HH:MM / 跨日 M/D），多标签页通过 storage 事件同步；
-//   5) 知识库预览新增「复制正文（Markdown）」；回复里的图片点击可灯箱放大。
 // 7.52.0：全链路提速（详见 PERFORMANCE-ANALYSIS.md）——
 //   1) Web 首页 HTML 渲染缓存 + ETag/304：重复打开页面只回 304（不再重传 19 万字符整页），
 //      模型串不变时整页字符串零拷贝复用；
@@ -280,7 +269,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.53.0';
+const APP_VERSION = '7.52.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

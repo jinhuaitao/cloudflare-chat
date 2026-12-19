@@ -7,66 +7,6 @@ export default `<script>
   const ESCAPE_REG = /[&<>"']/g;
   const escapeHtml = str => String(str == null ? '' : str).replace(ESCAPE_REG, m => ESCAPE_MAP[m]);
 
-  // v7.53.0：多模态消息读取。content 可能是字符串，也可能是
-  // [{type:'text', text}, {type:'image_url', image_url:{url}}] 数组（OpenAI 兼容格式）。
-  function messageTextOf(content) {
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) {
-      var out = [];
-      for (var i = 0; i < content.length; i++) {
-        var p = content[i];
-        if (p && p.type === 'text' && typeof p.text === 'string' && p.text) out.push(p.text);
-      }
-      return out.join('\\n');
-    }
-    return String(content == null ? '' : content);
-  }
-  function messageImagesOf(content) {
-    if (!Array.isArray(content)) return [];
-    var out = [];
-    for (var i = 0; i < content.length; i++) {
-      var p = content[i];
-      if (!p || p.type !== 'image_url' || !p.image_url) continue;
-      var u = typeof p.image_url === 'string' ? p.image_url : p.image_url.url;
-      if (typeof u === 'string' && u) out.push(u);
-    }
-    return out;
-  }
-  function formatBytes(n) {
-    var v = Number(n) || 0;
-    if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB';
-    if (v >= 1024) return Math.round(v / 1024) + ' KB';
-    return v + ' B';
-  }
-
-  // 图片灯箱：点击用户消息里的图片 / 生成结果里的图片时放大查看
-  function openImageLightbox(src) {
-    var box = document.getElementById('imageLightbox');
-    var img = document.getElementById('imageLightboxImg');
-    if (!box || !img || !src) return;
-    img.src = src;
-    box.hidden = false;
-    requestAnimationFrame(function () { box.classList.add('show'); });
-  }
-  function closeImageLightbox() {
-    var box = document.getElementById('imageLightbox');
-    var img = document.getElementById('imageLightboxImg');
-    if (!box) return;
-    box.classList.remove('show');
-    box.hidden = true;
-    if (img) img.removeAttribute('src');
-  }
-  (function () {
-    var box = document.getElementById('imageLightbox');
-    if (!box) return;
-    box.addEventListener('click', closeImageLightbox);
-    var closeBtn = document.getElementById('imageLightboxClose');
-    if (closeBtn) closeBtn.addEventListener('click', function (e) { e.stopPropagation(); closeImageLightbox(); });
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && !box.hidden) closeImageLightbox();
-    });
-  })();
-
   // AI 输出统一走 safeHtml：先 Markdown 渲染，再做 XSS 清洗。
   // DOMPurify 经 CDN 加载；若加载失败则降级为"解析后取纯文本"，保证永远安全。
   // 注意：本段在外层模板字符串内，不写反斜杠、反引号，避免两层转义破坏代码
