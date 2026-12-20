@@ -258,8 +258,9 @@ test('全部 Key 持续 429 时按上限重试并给出友好提示', async () =
       [{ role: 'user', content: '你好' }], true, null, { maxRuntimeMs: 30000 });
     assert.match(r.error || '', /API 报错 \(429\)/);
     assert.match(r.error || '', /限流|繁忙/);
-    assert.equal(calls.length, 4);
-    assert.deepEqual(calls.map(c => c.auth).sort(), ['Bearer k1', 'Bearer k1', 'Bearer k2', 'Bearer k2']);
+    // 前 4 次是 Agent 步内的重试（按上限轮换 Key），之后是 v7.53.1 的轻量兜底请求（最多 2 次）
+    assert.equal(calls.length, 6);
+    assert.deepEqual(calls.slice(0, 4).map(c => c.auth).sort(), ['Bearer k1', 'Bearer k1', 'Bearer k2', 'Bearer k2']);
     assert.notEqual(calls[0].auth, calls[1].auth, '重试应在 Key 之间轮换');
     assert.equal(calls[2].auth, calls[0].auth, '第二轮回到第一个 Key');
   });

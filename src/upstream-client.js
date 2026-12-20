@@ -295,8 +295,14 @@ async function requestUpstream(env, cfg, opts = {}) {
     return { index: minIdx, waitMs: minRem === Infinity ? 0 : minRem };
   };
 
+  const throttleAttemptCap = (env && env.API_RETRY_MAX_ATTEMPTS !== undefined && env.API_RETRY_MAX_ATTEMPTS !== '')
+    ? maxAttempts : Math.min(maxAttempts, 3);
+
   const afterFailureSleep = async () => {
     if (attempts >= maxAttempts) return false;
+    // 限流（RPM/TPM 类）默认最多打 3 次：重试本身也计入上游的请求速率，5 次连打会把
+    // 限流窗口顶满、连兜底请求也一起 429。显式配置 API_RETRY_MAX_ATTEMPTS 时尊重配置。
+    if (lastFailure.throttled && attempts >= throttleAttemptCap) return false;
     if (sinceSleep < candidates.length) return true;
     let minRem = Infinity;
     for (const c of candidates) {

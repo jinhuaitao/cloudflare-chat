@@ -172,6 +172,139 @@ async function agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget
   return await finalizeAnswer(clean, msg.finishReason, false, onDelta);
 }
 
+// ==================== 限流自适应降级（v7.53.1） ====================
+// 背景：ModelScope 等免费/低档位推理按「账号 + 模型」限流，官方文档写明「以保障单并发正常使用为目标」，
+// 超限返回 429 Throttling.ServiceOverloaded。Agent 模式每轮要发多步请求、每步都带 19 个工具 schema
+// （实测 6394 字符）和完整上下文，比普通单次对话项目重得多，容易撞限流。
+// 策略：
+//   1) 限流后记 60 秒「轻量模式」（按 env 对象隔离，同一 isolate 内生效），窗口内的下一轮直接走
+//      单次轻量请求（无 tools、精简系统提示、上下文压到约 8K 字符、max_tokens ≤ 2048），
+//      行为与普通项目一致，避免再次撞限流；
+//   2) 本轮在任意一步撞限流且重试耗尽后，先尝试一次轻量请求兜底——能答就给出回答并明确标注降级，
+//      不再直接把 429 甩给用户。
+const throttleStateByEnv = new WeakMap();
+function throttleStateFor(env) {
+  if (!env || typeof env !== 'object') return null;
+  let m = throttleStateByEnv.get(env);
+  if (!m) { m = new Map(); throttleStateByEnv.set(env, m); }
+  return m;
+}
+function markThrottled(env, key) {
+  const m = throttleStateFor(env);
+  if (!m || !key) return;
+  if (m.size >= 100) m.clear();
+  m.set(key, Date.now() + 60 * 1000);
+}
+function isThrottledRecently(env, key) {
+  const m = throttleStateFor(env);
+  if (!m || !key) return false;
+  const until = m.get(key);
+  if (!until) return false;
+  if (Date.now() < until) return true;
+  m.delete(key);
+  return false;
+}
+
+// 轻量请求按「env + 上游端点」串行：进入限流窗口后，多个会话/标签页同时发轻量请求
+// 在单并发上游上仍会互相撞 429，这里保证同一 isolate 内同一端点同时只有 1 个轻量请求。
+const endpointLocksByEnv = new WeakMap();
+async function withEndpointLock(env, key, fn) {
+  if (!key || !env || typeof env !== 'object') return fn();
+  let m = endpointLocksByEnv.get(env);
+  if (!m) { m = new Map(); endpointLocksByEnv.set(env, m); }
+  const prev = m.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const tail = prev.then(() => gate);
+  m.set(key, tail);
+  try {
+    await prev.catch(() => {});
+    return await fn();
+  } finally {
+    release();
+    if (m.get(key) === tail) m.delete(key);
+  }
+}
+
+const LIGHT_SYSTEM_PROMPT = '你是 Cloudflare-Chat 智能助手。请直接、简洁、准确地回答用户问题；不确定或需要实时核实的部分请明确说明，不要编造。';
+const LIGHT_CTX_MAX_CHARS = 8000;
+const LIGHT_NOTE = '\n\n> ⚠️ 上游限流，本轮已自动切换为轻量模式回答（工具调用与知识库检索暂不可用）。';
+
+// 轻量单次请求：不带 tools、精简系统提示、只取最近对话（含已拿到的工具结果摘要）、max_tokens ≤ 2048。
+// 返回 { text, streamed } 或 null（失败时由调用方回退到原错误提示）。
+async function agentLightAnswer(env, targetModelId, messages, deadline, onDelta, signal, rollback) {
+  if (signal && signal.aborted) return null;
+  if (Date.now() > deadline - 1500) return null;
+  const picked = [];
+  let total = 0;
+  for (let i = messages.length - 1; i >= 1; i--) {
+    const m = messages[i];
+    if (!m || m.role === 'system') continue;
+    let content = typeof m.content === 'string' ? m.content : '';
+    if (m.role === 'tool') {
+      content = '[工具结果] ' + content.replace(/\s+/g, ' ').slice(0, 800);
+    } else if (m.role === 'assistant') {
+      if (!content) continue; // 仅含 tool_calls 的 assistant 消息跳过
+      content = content.slice(0, 1500);
+    } else if (m.role === 'user') {
+      content = content.slice(0, 3000);
+    } else {
+      continue;
+    }
+    if (!content.trim()) continue;
+    if (total + content.length > LIGHT_CTX_MAX_CHARS && picked.length >= 2) break;
+    // tool 消息转成 user 文本，避免缺少 tool_call_id 配对导致上游 400
+    const role = m.role === 'tool' ? 'user' : m.role;
+    const prev = picked.length ? picked[0] : null;
+    if (prev && prev.role === role) {
+      picked[0] = { role, content: (content + '\n\n' + prev.content).slice(-4000) };
+    } else {
+      picked.unshift({ role, content });
+    }
+    total += content.length;
+  }
+  while (picked.length && picked[0].role !== 'user') picked.shift();
+  if (!picked.length) return null;
+
+  const msgs = [{ role: 'system', content: LIGHT_SYSTEM_PROMPT }, ...picked];
+  const cfg = buildAIRequest(env, targetModelId, msgs, true, undefined);
+  if (cfg.error) return null;
+  if (cfg.payload && cfg.payload.max_tokens > 2048) cfg.payload.max_tokens = 2048;
+
+  if (typeof rollback === 'function') { try { await rollback(true); } catch (e) {} }
+  let streamed = false;
+  const lightDelta = typeof onDelta === 'function'
+    ? async (text, kind) => {
+        if (kind === 'content') streamed = true;
+        return onDelta(text, kind);
+      }
+    : onDelta;
+  const lockKey = (cfg.apiUrl || '') + '|' + (cfg.payload && cfg.payload.model ? cfg.payload.model : '');
+  const req = await withEndpointLock(env, lockKey, async () => {
+    if (signal && signal.aborted) return { ok: false, aborted: true };
+    return await requestUpstream(env, cfg, {
+      deadline,
+      timeoutMs: 60000,
+      reserveMs: 500,
+      signal: signal || undefined,
+      maxAttempts: 2,
+      handleResponse: async (resp) => {
+        try {
+          return await readUpstreamMessage(resp, lightDelta);
+        } catch (e) {
+          if (streamed && typeof rollback === 'function') { try { await rollback(true); } catch (e2) {} }
+          throw e;
+        }
+      },
+    });
+  });
+  if (!req || !req.ok) return null;
+  const msg = req.result || {};
+  const text = stripDSMLBlocks(msg.content || '').trim();
+  if (!text) return null;
+  return { text, streamed: !!msg.forwarded };
+}
+
 function tgAgentDeadline(env, opts) {
   const limits = agentLimits(env);
   let timeoutMs = limits.timeoutMs;
@@ -459,6 +592,9 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
   // overriddenByEnv 里，见 overlay.js）。
   const limits = evolveLimits(agentLimits(env, persona, chain), evolveOverlay);
   const maxSteps = limits.maxSteps;
+  const probeForThrottle = probeChannel(env, targetModelId);
+  const throttleKey = probeForThrottle && !probeForThrottle.error
+    ? (probeForThrottle.apiUrl + '|' + probeForThrottle.id) : '';
   const ctxBudget = limits.ctxBudget;
   const useUpstreamStream = env.AGENT_STREAM_UPSTREAM !== '0';
   const keepReasoning = env.AGENT_KEEP_REASONING === '1';
@@ -599,6 +735,14 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
   let toolFailStreak = 0;
   let failStreakNotified = false;
 
+  // 60 秒内刚撞过限流：本轮直接走轻量单次请求，不再拿「多步 + 工具 schema」去撞限流窗口
+  if (isThrottledRecently(env, throttleKey)) {
+    const light = await agentLightAnswer(env, targetModelId, messages, deadline, onDelta, signal, rollbackStreamed);
+    if (light && light.text) {
+      return { text: light.text + LIGHT_NOTE, usedTools: false, streamed: !!light.streamed, degraded: true };
+    }
+  }
+
   for (let step = 0; step < maxSteps; step++) {
     if (signal && signal.aborted) return { error: '已停止生成', aborted: true };
     const nowMs = Date.now();
@@ -684,6 +828,12 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
             return { error: '上游响应超时，请重试或换个问法' };
           }
           if (reqResult.throttled) {
+            // 限流兜底：记 60 秒轻量模式，并用「无 tools + 精简上下文」的单次请求再试一次
+            markThrottled(env, throttleKey);
+            const light = await agentLightAnswer(env, targetModelId, messages, deadline, onDelta, signal, rollbackStreamed);
+            if (light && light.text) {
+              return { text: light.text + LIGHT_NOTE, usedTools: step > 0, streamed: !!light.streamed, degraded: true };
+            }
             return {
               error: 'API 报错 (429)：上游服务繁忙或触发限流，已自动重试并切换通道仍失败，请稍后再试。'
                 + (reqResult.error ? String(reqResult.error).slice(0, 300) : '')
@@ -701,6 +851,11 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
           return { fallback: true };
         }
         if (reqResult.throttled || status === 429) {
+          markThrottled(env, throttleKey);
+          const light = await agentLightAnswer(env, targetModelId, messages, deadline, onDelta, signal, rollbackStreamed);
+          if (light && light.text) {
+            return { text: light.text + LIGHT_NOTE, usedTools: step > 0, streamed: !!light.streamed, degraded: true };
+          }
           return {
             error: 'API 报错 (429)：上游服务繁忙或触发限流，已自动重试并切换通道仍失败，请稍后再试。'
               + (t ? String(t).slice(0, 300) : '')

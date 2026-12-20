@@ -19,6 +19,10 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.53.1：限流自适应降级——撞 429 重试耗尽后自动改发「无 tools + 精简系统提示 + 8K 上下文 + max_tokens≤2048」
+//   的单次轻量请求兜底（成功则标注「已切换轻量模式」）；同一 isolate 内该模型/通道随后 60 秒直接走轻量模式，
+//   避免反复用多步 Agent 请求撞限流窗口；限流类错误默认最多尝试 3 次（可配），轻量请求按上游端点串行；
+//   新增 2 个回归用例（共 649）。
 // 7.53.0：限流与并发防护（解决「同一 API 其他项目正常、本项目反复 429 Throttling.ServiceOverloaded」）——
 //   1) 429/限流退避基数放大 3 倍（默认 400→1200ms 起，之后 2.4/4.8/8s），不再 400ms 连打 5 次把限流窗口顶满；
 //   2) 客户端断开/点停止/刷新通过 request.signal 真正中止服务端 Agent 循环与在飞上游请求（旧版会在后台继续打上游）；
@@ -275,7 +279,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.53.0';
+const APP_VERSION = '7.53.1';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

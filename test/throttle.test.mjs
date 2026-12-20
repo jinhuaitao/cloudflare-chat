@@ -168,6 +168,46 @@ test('Agent 多步之间保留 AGENT_STEP_GAP_MS 间隔', async () => {
   });
 });
 
+test('Agent 撞 429 重试耗尽后自动降级为轻量单次请求并成功', async () => {
+  const env = baseEnv({ API_RETRY_MAX_ATTEMPTS: '2' });
+  await withFetch(async (url, init, n) => {
+    if (n <= 2) return new Response(THROTTLE_BODY, { status: 429 });
+    return sse([delta('轻量兜底回答')]);
+  }, async (calls) => {
+    const r = await tgAgentChat(env, noopTgApi, 'light-fallback', 'mock-model',
+      [{ role: 'user', content: '你好' }], true, null, { maxRuntimeMs: 30000 });
+    assert.equal(r.error, undefined, r.error);
+    assert.equal(r.degraded, true);
+    assert.ok(String(r.text).includes('轻量兜底回答'), r.text);
+    assert.ok(String(r.text).includes('轻量模式'), r.text);
+    assert.equal(calls.length, 3);
+    const body = JSON.parse(calls[2].init.body);
+    assert.equal(body.tools, undefined, '轻量兜底请求不应携带 tools schema');
+    assert.ok(body.max_tokens <= 2048, '轻量兜底请求应压低 max_tokens：' + body.max_tokens);
+    assert.ok(String(body.messages[0].content).length < 200, '轻量兜底应使用精简系统提示');
+  });
+});
+
+test('限流后的 60 秒内下一轮直接走轻量模式', async () => {
+  const env = baseEnv({ API_RETRY_MAX_ATTEMPTS: '2' });
+  await withFetch(async (url, init, n) => {
+    if (n <= 2) return new Response(THROTTLE_BODY, { status: 429 });
+    return sse([delta('回答')]);
+  }, async (calls) => {
+    const r1 = await tgAgentChat(env, noopTgApi, 'light-sticky-1', 'mock-model',
+      [{ role: 'user', content: '第一问' }], true, null, { maxRuntimeMs: 30000 });
+    assert.equal(r1.degraded, true, r1.error);
+    const afterFirst = calls.length;
+    const r2 = await tgAgentChat(env, noopTgApi, 'light-sticky-2', 'mock-model',
+      [{ role: 'user', content: '第二问' }], true, null, { maxRuntimeMs: 30000 });
+    assert.equal(r2.error, undefined, r2.error);
+    assert.equal(r2.degraded, true);
+    assert.equal(calls.length - afterFirst, 1, '轻量模式窗口内下一轮应只发 1 次请求');
+    const body = JSON.parse(calls[calls.length - 1].init.body);
+    assert.equal(body.tools, undefined, '轻量模式请求不应携带 tools');
+  });
+});
+
 test('Web Agent 客户端已断开时不再请求上游', async () => {
   const env = baseEnv();
   await withFetch(async () => sse([delta('不该出现')]), async (calls) => {
