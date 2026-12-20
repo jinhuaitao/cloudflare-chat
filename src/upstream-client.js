@@ -174,35 +174,6 @@ function backoffDelay(round, baseDelayMs, jitterOn) {
   return Math.max(0, Math.round(raw + j));
 }
 
-// 限流退避基数：429/Throttling.* 不是普通抖动，400ms 起的连打只会把限流窗口一直顶满。
-// 把限流类的退避基数放大到 3 倍（默认 400 → 1200ms，之后 2.4s / 4.8s / 8s），
-// 仍受 API_RETRY_BASE_MS / API_RETRY_MAX_WAIT_MS 控制（测试里可压到毫秒级）。
-function throttleBaseMs(baseDelayMs) {
-  return Math.min(Math.max(baseDelayMs * 3, baseDelayMs), 3000);
-}
-
-// 合并「单次尝试超时」与「调用方取消信号」；返回 cleanup 用于移除监听，避免长生命周期
-// 的 request.signal 上挂满监听器（客户端断开时请求必须立刻停止，不能继续在后台打上游）。
-function combineAttemptSignal(timeoutMs, external) {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  if (!external) return { signal: timeout, cleanup: null };
-  if (typeof AbortSignal.any === 'function') {
-    try { return { signal: AbortSignal.any([timeout, external]), cleanup: null }; } catch (e) {}
-  }
-  const ctrl = new AbortController();
-  const onAbort = () => { try { ctrl.abort(); } catch (e) {} };
-  if (external.aborted) onAbort();
-  else external.addEventListener('abort', onAbort, { once: true });
-  timeout.addEventListener('abort', onAbort, { once: true });
-  return {
-    signal: ctrl.signal,
-    cleanup: () => {
-      try { external.removeEventListener('abort', onAbort); } catch (e) {}
-      try { timeout.removeEventListener('abort', onAbort); } catch (e) {}
-    },
-  };
-}
-
 /**
  * 带重试/多 Key 轮换/冷却/退避的上游 POST 请求。
  *
@@ -215,12 +186,11 @@ function combineAttemptSignal(timeoutMs, external) {
  *   maxAttempts   总尝试次数上限（默认按候选数计算：单 Key 4 次，多 Key 每 Key 约 2 次，最多 8 次）
  *   handleResponse async (resp, meta) => result，解析/读取响应；抛出的可重试错误会触发换 Key 重试
  *   onRetry       (info) => void，每次等待/切换前回调（用于进度提示）
- *   signal        可选 AbortSignal：调用方取消（如浏览器断开）时立刻中止在飞请求且不再重试
  *   fetchImpl     可选 fetch 注入（测试用）
  * @returns {Promise<object>} 成功：{ ok:true, resp, result?, key, url, attempts }；
  *   失败：{ ok:false, kind:'http'|'network'|'handler'|'config', status, bodyText, error, errorObj?, throttled, retryable, attempts }
  */
-async function requestUpstreamInner(env, cfg, opts = {}) {
+async function requestUpstream(env, cfg, opts = {}) {
   if (!cfg || cfg.error || !cfg.apiUrl) {
     return {
       ok: false, kind: 'config', status: 0, attempts: 0, throttled: false, retryable: false,
@@ -255,7 +225,6 @@ async function requestUpstreamInner(env, cfg, opts = {}) {
   const extraHeaders = opts.headers && typeof opts.headers === 'object' ? opts.headers : null;
   const handleResponse = typeof opts.handleResponse === 'function' ? opts.handleResponse : null;
   const onRetry = typeof opts.onRetry === 'function' ? opts.onRetry : null;
-  const externalSignal = opts.signal && typeof opts.signal.aborted === 'boolean' ? opts.signal : null;
 
   const notifyRetry = (info) => {
     if (!onRetry) return;
@@ -295,21 +264,15 @@ async function requestUpstreamInner(env, cfg, opts = {}) {
     return { index: minIdx, waitMs: minRem === Infinity ? 0 : minRem };
   };
 
-  const throttleAttemptCap = (env && env.API_RETRY_MAX_ATTEMPTS !== undefined && env.API_RETRY_MAX_ATTEMPTS !== '')
-    ? maxAttempts : Math.min(maxAttempts, 3);
-
   const afterFailureSleep = async () => {
     if (attempts >= maxAttempts) return false;
-    // 限流（RPM/TPM 类）默认最多打 3 次：重试本身也计入上游的请求速率，5 次连打会把
-    // 限流窗口顶满、连兜底请求也一起 429。显式配置 API_RETRY_MAX_ATTEMPTS 时尊重配置。
-    if (lastFailure.throttled && attempts >= throttleAttemptCap) return false;
     if (sinceSleep < candidates.length) return true;
     let minRem = Infinity;
     for (const c of candidates) {
       const r = keyCooldownRemaining(c.url, c.key);
       if (r > 0 && r < minRem) minRem = r;
     }
-    const backoff = backoffDelay(round, lastFailure.throttled ? throttleBaseMs(baseDelayMs) : baseDelayMs, jitterOn);
+    const backoff = backoffDelay(round, baseDelayMs, jitterOn);
     let wait = Math.max(backoff, minRem === Infinity ? 0 : minRem);
     if (wait > maxWaitMs) wait = maxWaitMs;
     if (wait > 0) {
@@ -326,10 +289,6 @@ async function requestUpstreamInner(env, cfg, opts = {}) {
   };
 
   while (attempts < maxAttempts) {
-    if (externalSignal && externalSignal.aborted) {
-      lastFailure = { ...lastFailure, aborted: true, timeout: false, retryable: false, error: '请求已取消' };
-      break;
-    }
     if (Date.now() >= deadline - reserveMs) {
       lastFailure = { ...lastFailure, aborted: true, timeout: true };
       break;
@@ -365,7 +324,6 @@ async function requestUpstreamInner(env, cfg, opts = {}) {
     const attemptTimeout = Math.max(1000, Math.min(timeoutMs, remain));
 
     let resp = null;
-    const attemptSig = combineAttemptSignal(attemptTimeout, externalSignal);
     try {
       const headers = { 'Content-Type': 'application/json' };
       if (extraHeaders) {
@@ -376,21 +334,19 @@ async function requestUpstreamInner(env, cfg, opts = {}) {
         method: 'POST',
         headers,
         body: payloadBody,
-        signal: attemptSig.signal,
+        signal: AbortSignal.timeout(attemptTimeout),
       });
     } catch (e) {
-      const aborted = isAbortError(e) || !!(externalSignal && externalSignal.aborted);
+      const aborted = isAbortError(e);
       const msg = (e && e.message) ? String(e.message) : String(e);
       lastFailure = {
-        kind: 'network', error: (externalSignal && externalSignal.aborted) ? '请求已取消' : (msg || '网络错误'), errorObj: e, status: 0,
-        aborted, timeout: aborted && !(externalSignal && externalSignal.aborted), throttled: false, retryable: !aborted,
+        kind: 'network', error: msg || '网络错误', errorObj: e, status: 0,
+        aborted, timeout: aborted, throttled: false, retryable: !aborted,
         key: cand.key, url: cand.url, bodyText: '',
       };
       if (aborted) break;
       if (!(await afterFailureSleep())) break;
       continue;
-    } finally {
-      if (attemptSig.cleanup) attemptSig.cleanup();
     }
 
     if (resp && resp.ok) {
@@ -418,7 +374,7 @@ async function requestUpstreamInner(env, cfg, opts = {}) {
         };
         const cooldown = Number(e && e.retryAfterMs) > 0
           ? Number(e.retryAfterMs)
-          : backoffDelay(round, throttled ? throttleBaseMs(baseDelayMs) : baseDelayMs, jitterOn);
+          : backoffDelay(round, baseDelayMs, jitterOn);
         markKeyCooldown(cand.url, cand.key, cooldown);
       }
     } else if (resp) {
@@ -433,8 +389,7 @@ async function requestUpstreamInner(env, cfg, opts = {}) {
       if (!cls.retryable) break;
       if (cls.keyError && candidates.length <= 1) break;
       if (cls.retryAfterMs > 0 || cls.throttled) {
-        const cooldown = cls.retryAfterMs > 0 ? cls.retryAfterMs
-          : backoffDelay(round, cls.throttled ? throttleBaseMs(baseDelayMs) : baseDelayMs, jitterOn);
+        const cooldown = cls.retryAfterMs > 0 ? cls.retryAfterMs : backoffDelay(round, baseDelayMs, jitterOn);
         markKeyCooldown(cand.url, cand.key, cooldown);
       }
     }
@@ -445,47 +400,6 @@ async function requestUpstreamInner(env, cfg, opts = {}) {
   const out = { ok: false, ...lastFailure, attempts };
   if (out.throttled && (!out.status || out.status < 400)) out.status = 429;
   return out;
-}
-
-// ==================== 上游并发闸门（v7.53.2） ====================
-// 默认按上游 URL 全局串行（UPSTREAM_CONCURRENCY=1）：同一时刻只允许 1 个在飞请求。
-// ModelScope API-Inference 等免费/低档位推理「原则上以保障单开发者单并发正常使用为目标」，
-// 同一账号只要有两个请求重叠（多标签页、多会话、多端、重试与上一步的流式连接重叠）就会 429。
-// 单用户自托管场景下串行几乎没有代价，却能彻底消除「自己撞自己」；多用户并发场景可调大（1~8）。
-const upstreamSlots = new Map();
-function upstreamConcurrency(env) {
-  const n = parseInt(env && env.UPSTREAM_CONCURRENCY, 10);
-  if (!Number.isFinite(n) || n < 1) return 1;
-  return Math.min(8, n);
-}
-async function withUpstreamSlot(env, url, fn) {
-  const limit = upstreamConcurrency(env);
-  const key = String(url || 'default');
-  let slot = upstreamSlots.get(key);
-  if (!slot) { slot = { active: 0, queue: [] }; upstreamSlots.set(key, slot); }
-  if (slot.active >= limit) {
-    await new Promise((resolve) => slot.queue.push(resolve));
-  } else {
-    slot.active += 1;
-  }
-  try {
-    return await fn();
-  } finally {
-    const next = slot.queue.shift();
-    if (next) {
-      next(); // 名额直接转交给下一个等待者（active 不变）
-    } else {
-      slot.active -= 1;
-      if (slot.active <= 0 && upstreamSlots.get(key) === slot) upstreamSlots.delete(key);
-    }
-  }
-}
-
-// 统一入口：先拿到上游并发名额，再进入重试/轮换逻辑
-async function requestUpstream(env, cfg, opts = {}) {
-  const url = (cfg && cfg.apiUrl) || '';
-  if (!url) return requestUpstreamInner(env, cfg, opts);
-  return withUpstreamSlot(env, url, () => requestUpstreamInner(env, cfg, opts));
 }
 
 // 非流式 JSON 上游调用：解析响应体并识别「200 里包着 error」的网关错误体
