@@ -220,7 +220,7 @@ function combineAttemptSignal(timeoutMs, external) {
  * @returns {Promise<object>} 成功：{ ok:true, resp, result?, key, url, attempts }；
  *   失败：{ ok:false, kind:'http'|'network'|'handler'|'config', status, bodyText, error, errorObj?, throttled, retryable, attempts }
  */
-async function requestUpstream(env, cfg, opts = {}) {
+async function requestUpstreamInner(env, cfg, opts = {}) {
   if (!cfg || cfg.error || !cfg.apiUrl) {
     return {
       ok: false, kind: 'config', status: 0, attempts: 0, throttled: false, retryable: false,
@@ -445,6 +445,47 @@ async function requestUpstream(env, cfg, opts = {}) {
   const out = { ok: false, ...lastFailure, attempts };
   if (out.throttled && (!out.status || out.status < 400)) out.status = 429;
   return out;
+}
+
+// ==================== 上游并发闸门（v7.53.2） ====================
+// 默认按上游 URL 全局串行（UPSTREAM_CONCURRENCY=1）：同一时刻只允许 1 个在飞请求。
+// ModelScope API-Inference 等免费/低档位推理「原则上以保障单开发者单并发正常使用为目标」，
+// 同一账号只要有两个请求重叠（多标签页、多会话、多端、重试与上一步的流式连接重叠）就会 429。
+// 单用户自托管场景下串行几乎没有代价，却能彻底消除「自己撞自己」；多用户并发场景可调大（1~8）。
+const upstreamSlots = new Map();
+function upstreamConcurrency(env) {
+  const n = parseInt(env && env.UPSTREAM_CONCURRENCY, 10);
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(8, n);
+}
+async function withUpstreamSlot(env, url, fn) {
+  const limit = upstreamConcurrency(env);
+  const key = String(url || 'default');
+  let slot = upstreamSlots.get(key);
+  if (!slot) { slot = { active: 0, queue: [] }; upstreamSlots.set(key, slot); }
+  if (slot.active >= limit) {
+    await new Promise((resolve) => slot.queue.push(resolve));
+  } else {
+    slot.active += 1;
+  }
+  try {
+    return await fn();
+  } finally {
+    const next = slot.queue.shift();
+    if (next) {
+      next(); // 名额直接转交给下一个等待者（active 不变）
+    } else {
+      slot.active -= 1;
+      if (slot.active <= 0 && upstreamSlots.get(key) === slot) upstreamSlots.delete(key);
+    }
+  }
+}
+
+// 统一入口：先拿到上游并发名额，再进入重试/轮换逻辑
+async function requestUpstream(env, cfg, opts = {}) {
+  const url = (cfg && cfg.apiUrl) || '';
+  if (!url) return requestUpstreamInner(env, cfg, opts);
+  return withUpstreamSlot(env, url, () => requestUpstreamInner(env, cfg, opts));
 }
 
 // 非流式 JSON 上游调用：解析响应体并识别「200 里包着 error」的网关错误体

@@ -118,7 +118,7 @@ async function routeRequest(request, env, ctx) {
           if (probe.error) {
             return new Response(JSON.stringify({ error: probe.error }), { status: 500, headers: CORS_HEADERS });
           }
-          if (!probe.isImageAPI) return await handleWebAgent(env, body, ctx, request.signal);
+          if (!probe.isImageAPI) return await handleWebAgent(env, body, ctx);
         }
         const aiConfig = buildAIRequest(env, body.model, safeMessages, body.agent !== true);
         if (aiConfig.error) {
@@ -131,7 +131,7 @@ async function routeRequest(request, env, ctx) {
         // 进度通过 SSE 事件推送。Web 端对知识库只读（kbReadOnly: true），优先检索知识库文档。
         // （非生图的 Agent 请求已在上面直接分派；这里保留判定以覆盖生图通道直通分支）
         if (body.agent === true && !isImageAPI) {
-          return await handleWebAgent(env, body, ctx, request.signal);
+          return await handleWebAgent(env, body, ctx);
         }
 
         if (!isImageAPI) {

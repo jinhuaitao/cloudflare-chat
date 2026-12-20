@@ -208,6 +208,35 @@ test('限流后的 60 秒内下一轮直接走轻量模式', async () => {
   });
 });
 
+test('上游并发闸门：默认按 URL 串行（并发=1），UPSTREAM_CONCURRENCY 可调大', async () => {
+  const env = baseEnv();
+  const cfg = buildAIRequest(env, 'mock-model', [{ role: 'user', content: 'hi' }], true, []);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const fetchImpl = async () => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise(r => setTimeout(r, 30));
+    inFlight -= 1;
+    return sse([delta('ok')]);
+  };
+  const run = () => requestUpstream(env, cfg, { deadline: Date.now() + 5000, timeoutMs: 2000, fetchImpl });
+  const [a, b] = await Promise.all([run(), run()]);
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  assert.equal(maxInFlight, 1, '默认并发=1 时同一 URL 不应有重叠请求');
+
+  const env2 = baseEnv({ UPSTREAM_CONCURRENCY: '2' });
+  const cfg2 = buildAIRequest(env2, 'mock-model', [{ role: 'user', content: 'hi' }], true, []);
+  inFlight = 0;
+  maxInFlight = 0;
+  const run2 = () => requestUpstream(env2, cfg2, { deadline: Date.now() + 5000, timeoutMs: 2000, fetchImpl });
+  const [c, d] = await Promise.all([run2(), run2()]);
+  assert.equal(c.ok, true);
+  assert.equal(d.ok, true);
+  assert.equal(maxInFlight, 2, 'UPSTREAM_CONCURRENCY=2 应允许两个并发');
+});
+
 test('Web Agent 客户端已断开时不再请求上游', async () => {
   const env = baseEnv();
   await withFetch(async () => sse([delta('不该出现')]), async (calls) => {
