@@ -6,10 +6,7 @@
 // 这里给一个只读清单：标题 / 大小 / 时间 / 标签，数据来自 GET /api/kb/list，
 // 服务端会顺带核对索引与实际文件，所以它显示的就是 R2 里真实存在的文档。
 // v7.48.0：支持按标题/标签筛选，点击任意文档通过 GET /api/kb/doc 只读预览正文（Markdown 渲染）。
-export default `  // ===== 知识库只读面板（📚） =====
-  const kbModal = document.getElementById('kbModal');
-  const kbModalToggle = document.getElementById('kbModalToggle');
-  const kbCloseBtn = document.getElementById('kbCloseBtn');
+export default `  // ===== 知识库只读面板（设置 → 知识库） =====
   const kbRefreshBtn = document.getElementById('kbRefreshBtn');
   const kbListBox = document.getElementById('kbListBox');
   const kbListView = document.getElementById('kbListView');
@@ -205,26 +202,15 @@ export default `  // ===== 知识库只读面板（📚） =====
     }
   }
 
-  function kbOpenModal() {
-    if (!kbModal) return;
-    kbModal.style.display = 'flex';
-    manageModalFocus(kbModal, kbCloseModal);
+  // 设置弹窗切到「知识库」分类时调用：重置筛选与预览，并重新读取列表
+  function kbOnTabOpen() {
+    if (!kbListBox) return;
     kbClosePreview();
     kbQuery = '';
     if (kbSearchInput) kbSearchInput.value = '';
     kbLoadList();
   }
 
-  function kbCloseModal() {
-    if (!kbModal) return;
-    kbClosePreview();
-    kbModal.classList.remove('active');
-    manageModalFocus(kbModal);
-    setTimeout(function () { if (!kbModal.classList.contains('active')) kbModal.style.display = 'none'; }, 300);
-  }
-
-  if (kbModalToggle) kbModalToggle.addEventListener('click', kbOpenModal);
-  if (kbCloseBtn) kbCloseBtn.addEventListener('click', kbCloseModal);
   if (kbRefreshBtn) kbRefreshBtn.addEventListener('click', function () {
     if (kbPreviewOpen) kbClosePreview();
     kbLoadList();
@@ -236,9 +222,6 @@ export default `  // ===== 知识库只读面板（📚） =====
       if (kbPreviewOpen) kbClosePreview();
       kbRenderDocs();
     });
-  }
-  if (kbModal) {
-    kbModal.addEventListener('click', function (e) { if (e.target === kbModal) kbCloseModal(); });
   }
 
 `;

@@ -42,6 +42,7 @@ export default `  const settingsModal = document.getElementById('settingsModal')
       pane.classList.toggle('active', on);
     });
     if (tab === 'wechat') openWxTab();
+    if (tab === 'kb') kbOnTabOpen();
   }
 
   settingsTabs.forEach(function (btn, idx) {

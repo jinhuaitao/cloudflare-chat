@@ -19,6 +19,9 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.53.0：Web 端知识库并入设置中心——新增「知识库」分类（列表筛选 / 只读预览 / 刷新），
+//   移除侧栏独立知识库按钮与独立弹窗，切换分类时自动重置筛选与预览并重新读取；
+//   设置弹窗内知识库面板自适应高度，列表与正文各自滚动。
 // 7.52.0：全链路提速（详见 PERFORMANCE-ANALYSIS.md）——
 //   1) Web 首页 HTML 渲染缓存 + ETag/304：重复打开页面只回 304（不再重传 19 万字符整页），
 //      模型串不变时整页字符串零拷贝复用；
@@ -269,7 +272,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.52.0';
+const APP_VERSION = '7.53.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

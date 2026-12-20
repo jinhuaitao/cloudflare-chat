@@ -1007,16 +1007,19 @@ export default `  <style>
     }
     .settings-box h3 { margin: 0 0 24px; font-size: 18px; font-weight: 650; letter-spacing: -.3px; }
     .settings-box input { min-width: 0; }
-    #kbModal .settings-box { height: min(560px, calc(100dvh - 48px)); }
-    #kbModal .settings-actions { flex-shrink: 0; }
-    #kbListBox { overscroll-behavior: contain; }
+    #settingsPaneKb.active { display: flex; flex-direction: column; overflow: hidden; }
+    #settingsPaneKb .settings-pane-head { flex: none; margin-bottom: 14px; }
+    #kbListView { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+    #kbPreviewView { flex-direction: column; flex: 1; min-height: 0; }
+    #kbListBox { flex: 1; min-height: 0; overflow-y: auto; font-size: 13px; line-height: 1.6; padding-right: 4px; overscroll-behavior: contain; }
     .kb-doc { padding: 16px 0; border-bottom: 1px solid var(--border); }
     .kb-doc-title { font-weight: 550; overflow-wrap: anywhere; }
     .kb-doc-meta { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
     .kb-doc-tags { font-size: 11.5px; color: var(--accent); margin-top: 4px; }
     .kb-list-heading { font-size: 12px; font-weight: 550; color: var(--muted); margin-bottom: 4px; }
-    .kb-search-wrap { margin-bottom: 8px; flex-shrink: 0; }
-    .kb-search-input { font-size: 13px; padding: 7px 10px; }
+    .kb-search-wrap { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-shrink: 0; }
+    .kb-search-input { flex: 1; min-width: 0; font-size: 13px; padding: 7px 10px; }
+    .kb-search-wrap .btn { flex: none; padding: 7px 10px; font-size: 12.5px; }
     .kb-doc.clickable {
       cursor: pointer;
       border-radius: 10px;

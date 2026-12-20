@@ -188,10 +188,13 @@ test('思考过程默认折叠、不与正文占位重复，且进度条贴在�
 });
 
 test('app-kb.js 需要的 DOM 节点与接口都已接线', () => {
-  // 这三个 id 曾经在 body.js 里全都不存在，导致 app-kb.js 变成死代码
-  for (const id of ['kbModal', 'kbModalToggle', 'kbCloseBtn', 'kbRefreshBtn', 'kbListBox']) {
+  // 这些节点曾经在 body.js 里全都不存在，导致 app-kb.js 变成死代码
+  for (const id of ['kbListView', 'kbRefreshBtn', 'kbListBox', 'settingsPaneKb']) {
     assert.ok(HTML_CONTENT.includes('id="' + id + '"'), '缺少 DOM 节点 #' + id);
   }
+  // 知识库已并入设置弹窗的「知识库」分类，不再保留独立弹窗与侧栏按钮
+  assert.equal(HTML_CONTENT.includes('id="kbModal"'), false, '知识库不应再是独立弹窗');
+  assert.equal(HTML_CONTENT.includes('id="kbModalToggle"'), false, '侧栏不应再保留独立知识库按钮');
   // 且面板脚本必须真的被拼进页面
   assert.ok(HTML_CONTENT.includes('/api/kb/list'), '知识库面板脚本未被拼入页面');
   assert.ok(HTML_CONTENT.includes('kbLoadList'), '知识库面板脚本未被拼入页面');
@@ -243,10 +246,10 @@ test('v7.48.0：知识库筛选与正文预览、Markdown 链接安全已接线'
   assert.ok(HTML_CONTENT.includes('.kb-preview-truncated'), '缺少截断提示样式');
 });
 
-test('v7.50.0：设置弹窗改为左侧分类导航，微信 ClawBot 通道并入设置', () => {
+test('v7.50.0：设置弹窗改为左侧分类导航，微信 ClawBot 与知识库并入设置', () => {
   const inline = HTML_CONTENT.match(/<script>([\s\S]*)<\/script>/)[1];
-  // 左侧分类导航与五个分类面板一一对应
-  for (const tab of ['general', 'appearance', 'data', 'access', 'wechat']) {
+  // 左侧分类导航与六个分类面板一一对应
+  for (const tab of ['general', 'appearance', 'data', 'kb', 'access', 'wechat']) {
     assert.ok(HTML_CONTENT.includes('data-settings-tab="' + tab + '"'), '缺少设置分类导航项：' + tab);
     assert.ok(HTML_CONTENT.includes('data-settings-pane="' + tab + '"'), '缺少设置分类面板：' + tab);
   }
@@ -255,13 +258,16 @@ test('v7.50.0：设置弹窗改为左侧分类导航，微信 ClawBot 通道并�
   assert.ok(inline.includes('function switchSettingsTab'), '缺少设置分类切换逻辑');
   assert.ok(inline.includes('function openWxTab'), '缺少切到微信分类时的门禁逻辑');
   assert.ok(inline.includes("tab === 'wechat'"), '切换分类时未联动微信通道');
+  assert.ok(inline.includes("tab === 'kb'"), '切换分类时未联动知识库面板');
+  assert.ok(inline.includes('function kbOnTabOpen'), '缺少知识库分类打开逻辑');
+  assert.ok(HTML_CONTENT.includes('id="settingsTabKb"'), '缺少知识库分类导航项');
   assert.ok(inline.includes("openSettings('general')"), '设置入口未默认打开通用分类');
   // 微信通道不再是独立弹窗或侧栏按钮，而是设置弹窗内的一个面板
   assert.equal(HTML_CONTENT.includes('id="wxModal"'), false, '微信通道不应再是独立弹窗');
   assert.equal(HTML_CONTENT.includes('id="wxModalToggle"'), false, '侧栏不应再保留独立微信弹窗按钮');
   assert.ok(HTML_CONTENT.includes('id="settingsPaneWechat"'), '缺少微信通道设置面板');
   const paneStart = HTML_CONTENT.indexOf('id="settingsPaneWechat"');
-  const paneEnd = HTML_CONTENT.indexOf('id="kbModal"');
+  const paneEnd = HTML_CONTENT.indexOf('id="closeSettingsBtn"');
   const pane = HTML_CONTENT.slice(paneStart, paneEnd);
   for (const id of ['wxAuthStep', 'wxMainStep', 'wxAdminTokenInput', 'wxStatusBox', 'wxGetQrBtn', 'wxLivePollToggle', 'wxDiagBox']) {
     assert.ok(pane.includes('id="' + id + '"'), '微信通道面板内缺少 #' + id);

@@ -30,6 +30,9 @@ export default `</head>
         <button type="button" class="settings-nav-item" id="settingsTabData" role="tab" data-settings-tab="data" aria-controls="settingsPaneData" aria-selected="false" tabindex="-1">
           <span class="settings-nav-icon" aria-hidden="true">💾</span><span>对话数据</span>
         </button>
+        <button type="button" class="settings-nav-item" id="settingsTabKb" role="tab" data-settings-tab="kb" aria-controls="settingsPaneKb" aria-selected="false" tabindex="-1">
+          <span class="settings-nav-icon" aria-hidden="true">📚</span><span>知识库</span>
+        </button>
         <button type="button" class="settings-nav-item" id="settingsTabAccess" role="tab" data-settings-tab="access" aria-controls="settingsPaneAccess" aria-selected="false" tabindex="-1">
           <span class="settings-nav-icon" aria-hidden="true">🔐</span><span>访问口令</span>
         </button>
@@ -87,6 +90,26 @@ export default `</head>
               <button type="button" id="clearAllSessionsBtn" class="btn danger">清空本地对话</button>
             </div>
             <div class="settings-hint">「导出全部」生成的文件可用于备份或迁移到其它设备，「导入对话」会把它合并进本机会话列表（不会覆盖现有对话）；「清空本地对话」会删除本机保存的全部会话，建议先导出备份。</div>
+          </div>
+        </div>
+        <div class="settings-pane" id="settingsPaneKb" role="tabpanel" aria-labelledby="settingsTabKb" data-settings-pane="kb">
+          <div class="settings-pane-head">
+            <div class="settings-pane-title">📚 知识库 <span style="font-size:12px;font-weight:400;color:var(--muted);">只读</span></div>
+            <div class="settings-pane-desc">查看已保存的文档；在 Telegram 或微信 ClawBot 中上传文件并附言「存进知识库」或发送 /savekb 即可入库</div>
+          </div>
+          <div id="kbListView">
+            <div class="kb-search-wrap">
+              <input type="search" id="kbSearchInput" class="settings-input kb-search-input" placeholder="按标题或标签筛选文档…" aria-label="筛选知识库文档" autocomplete="off" spellcheck="false">
+              <button type="button" id="kbRefreshBtn" class="btn" title="重新读取知识库列表">🔄 刷新</button>
+            </div>
+            <div id="kbListBox">正在读取知识库…</div>
+          </div>
+          <div id="kbPreviewView" style="display:none;">
+            <div class="kb-preview-head">
+              <button type="button" id="kbPreviewBack" class="btn">← 返回列表</button>
+              <div class="kb-preview-meta" id="kbPreviewMeta"></div>
+            </div>
+            <div id="kbPreviewBody" class="markdown-body kb-preview-body"></div>
           </div>
         </div>
         <div class="settings-pane" id="settingsPaneAccess" role="tabpanel" aria-labelledby="settingsTabAccess" data-settings-pane="access">
@@ -198,29 +221,6 @@ export default `</head>
   </div>
 </div>
 
-<div class="settings-modal-overlay" id="kbModal">
-  <div class="settings-box" role="dialog" aria-modal="true" aria-labelledby="kbTitle" tabindex="-1" style="max-width:600px;display:flex;flex-direction:column;">
-    <h3 id="kbTitle">知识库 <span style="font-size:12px;font-weight:400;color:var(--muted);">只读</span></h3>
-    <div id="kbListView" style="display:flex;flex-direction:column;min-height:0;flex:1;">
-      <div class="kb-search-wrap">
-        <input type="search" id="kbSearchInput" class="settings-input kb-search-input" placeholder="按标题或标签筛选文档…" aria-label="筛选知识库文档" autocomplete="off" spellcheck="false">
-      </div>
-      <div id="kbListBox" style="flex:1;overflow-y:auto;font-size:13px;line-height:1.6;min-height:110px;padding-right:4px;">正在读取知识库…</div>
-    </div>
-    <div id="kbPreviewView" style="display:none;flex-direction:column;min-height:0;flex:1;">
-      <div class="kb-preview-head">
-        <button type="button" id="kbPreviewBack" class="btn">← 返回列表</button>
-        <div class="kb-preview-meta" id="kbPreviewMeta"></div>
-      </div>
-      <div id="kbPreviewBody" class="markdown-body kb-preview-body"></div>
-    </div>
-    <div class="settings-actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;">
-      <button type="button" id="kbRefreshBtn" class="btn">🔄 刷新</button>
-      <button type="button" id="kbCloseBtn" class="settings-btn" style="width:auto;padding:10px 20px;">关闭</button>
-    </div>
-  </div>
-</div>
-
 <div class="app-container">
   <div class="sidebar" id="sidebar">
     <div class="sidebar-header">
@@ -246,9 +246,6 @@ export default `</head>
         <button class="theme-toggle" id="settingsToggle" title="系统设置" style="position:relative;">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span id="settingsOnlineBadge" style="display:none;position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 0 2px var(--bg-main);"></span>
-        </button>
-        <button class="theme-toggle" id="kbModalToggle" title="知识库文档（只读清单）">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
         </button>
         <button class="theme-toggle" id="ttsToggle" title="自动朗读回复">
           <svg id="ttsIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
