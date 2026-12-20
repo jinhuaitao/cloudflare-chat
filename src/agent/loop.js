@@ -89,11 +89,43 @@ async function finalizeAnswer(text, finishReason, streamed, onDelta) {
   return { text: t + TRUNC_NOTE, streamed: !!streamed };
 }
 
+// 同一会话的 Agent 轮次串行化：Telegram / 微信连发两条消息、网页端刷新后重发或旧请求
+// 尚未结束时，同一会话若并发跑两轮，会同时向上游打出多份请求。对并发/TPM 限额较紧的
+// 上游（如 ModelScope / 百炼低档位）这会直接触发 429 Throttling.ServiceOverloaded。
+// 同一 isolate 内按 chatId 排队，后到的轮次等前一轮结束再开始（等待不计入后一轮预算）。
+const chatLocks = new Map();
+async function withChatLock(chatId, fn) {
+  const key = String(chatId == null ? '' : chatId);
+  const prev = chatLocks.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const tail = prev.then(() => gate);
+  chatLocks.set(key, tail);
+  try {
+    await prev.catch(() => {});
+    return await fn();
+  } finally {
+    release();
+    if (chatLocks.get(key) === tail) chatLocks.delete(key);
+  }
+}
+
+function envGapMs(env) {
+  const n = parseInt(env && env.AGENT_STEP_GAP_MS, 10);
+  if (!Number.isFinite(n)) return 300;
+  return Math.max(0, Math.min(10000, n));
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 // 收尾作答：不再提供 tools，强制模型把已有结果收成最终答案。
 // v7.46.0：收尾请求同样走统一重试层——旧版单次 fetch，遇到 429 直接放弃，
 // 用户前面查到的资料就只剩一句"任务较长"；现在会切 Key / 退避重试。
-async function agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, reserveMs, onReset) {
+async function agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, reserveMs, onReset, signal) {
   const reserve = reserveMs > 0 ? reserveMs : 8000;
+  if (signal && signal.aborted) return null;
   if (Date.now() > deadline - reserve * 0.5) return null;
   const sendMessages = trimAgentMessages(messages, loopStartIdx, ctxBudget).concat([{
     role: 'user',
@@ -114,6 +146,7 @@ async function agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget
     deadline,
     timeoutMs: 60000,
     reserveMs: 500,
+    signal: signal || undefined,
     handleResponse: async (resp) => {
       try {
         return await readUpstreamMessage(resp, wrapDelta);
@@ -200,6 +233,11 @@ function prefetchAgentContext(env, chatId) {
 }
 
 async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTools, onProgress, opts) {
+  return withChatLock(chatId, () => tgAgentChatUnlocked(env, tgApi, chatId, targetModelId, history, allowTools, onProgress, opts));
+}
+
+async function tgAgentChatUnlocked(env, tgApi, chatId, targetModelId, history, allowTools, onProgress, opts) {
+  const signal = (opts && opts.signal) || null;
   // v7.9.0：外部历史先清洗再进上下文。
   // Web 端的 messages 完全由浏览器提供，旧版原样拼进去 —— 客户端可以塞一条 role=system
   // 直接改写 Agent 规则（prompt 注入），也可以塞非法 role 或把 assistant 放最前导致上游 400。
@@ -291,7 +329,7 @@ async function tgAgentChat(env, tgApi, chatId, targetModelId, history, allowTool
   const result = await tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools, allowTools, onProgress, deadline,
     (opts && opts.resumeKey) || null, false, undefined,
     (opts && opts.onDelta) || null, (opts && opts.onReset) || null, kbReadOnly, origUserText,
-    hasKbDocs, persona, chain, routeWhy, evolveOverlay, evolveOut);
+    hasKbDocs, persona, chain, routeWhy, evolveOverlay, evolveOut, signal);
   // 回传本次实际使用的人格与路由依据：TG/微信据此显示徽标，
   // Web 端把 personaTrace 挂到消息卡片上，避免「进度条一收起就再也看不出是谁答的」。
   if (result && typeof result === 'object') {
@@ -376,6 +414,11 @@ async function recordWorkingMemory(env, chatId, userText, result, opts) {
 
 // 「继续」入口：messages 里已包含 system + 历史，直接接着跑（仅 Telegram / 微信）
 async function tgAgentResume(env, tgApi, chatId, saved, onProgress, opts) {
+  return withChatLock(chatId, () => tgAgentResumeUnlocked(env, tgApi, chatId, saved, onProgress, opts));
+}
+
+async function tgAgentResumeUnlocked(env, tgApi, chatId, saved, onProgress, opts) {
+  const signal = (opts && opts.signal) || null;
   const allowTools = !!saved.allowTools;
   const kbReadOnly = !!saved.kbReadOnly;
   // 人格跟着存档走：恢复后不能因为自动路由换了个角色，导致工具集与提示词口径不一致。
@@ -398,12 +441,13 @@ async function tgAgentResume(env, tgApi, chatId, saved, onProgress, opts) {
   const result = await tgAgentRunLoop(env, tgApi, chatId, saved.targetModelId, saved.messages, tools, allowTools, onProgress, deadline,
     (opts && opts.resumeKey) || null, true, baseLoopStartIdx,
     (opts && opts.onDelta) || null, (opts && opts.onReset) || null, kbReadOnly, saved.origUserText || '',
-    saved.hasKbDocs, persona, chainOk, '', evolveOverlayResume, null);
+    saved.hasKbDocs, persona, chainOk, '', evolveOverlayResume, null, signal);
   await recordWorkingMemory(env, chatId, saved.origUserText || '', result, opts);
   return result;
 }
 
-async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools, allowTools, onProgress, deadline, resumeKey, isResume, baseLoopStartIdx, onDelta, onReset, kbReadOnly, origUserText, hasKbDocs, persona, chain, routeWhy, evolveOverlay, evolveOut) {
+async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools, allowTools, onProgress, deadline, resumeKey, isResume, baseLoopStartIdx, onDelta, onReset, kbReadOnly, origUserText, hasKbDocs, persona, chain, routeWhy, evolveOverlay, evolveOut, signal) {
+  signal = signal || null;
   // 不原地修改调用方数组：断点存档的 messages 被 push 后就被污染了，
   // 同一份存档再跑一次（如 fallback 重试）会带着上一轮的 assistant/tool 消息，序列直接错乱
   messages = Array.isArray(messages) ? messages.slice() : [];
@@ -503,6 +547,18 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
     };
   };
 
+  // 上游调用节拍：Agent 多步之间零间隔连发，在「并发/TPM 限额很紧」的上游上会被当成
+  // 同一时刻的多份请求而触发 429（Throttling.ServiceOverloaded）。两步之间留一个很短的
+  // 间隔（默认 300ms，AGENT_STEP_GAP_MS 可调、设 0 关闭），同时给上一步的流式连接留出
+  // 释放时间；单步对话不受影响。
+  const stepGapMs = envGapMs(env);
+  let lastUpstreamEndAt = 0;
+  const paceUpstream = async () => {
+    if (!(stepGapMs > 0) || !lastUpstreamEndAt) return;
+    const wait = stepGapMs - (Date.now() - lastUpstreamEndAt);
+    if (wait > 0) await sleepMs(wait);
+  };
+
   const heartbeat = setInterval(() => {
     try { tgApi('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {}); } catch (e) {}
   }, 20000);
@@ -544,6 +600,7 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
   let failStreakNotified = false;
 
   for (let step = 0; step < maxSteps; step++) {
+    if (signal && signal.aborted) return { error: '已停止生成', aborted: true };
     const nowMs = Date.now();
     // 硬线：连收尾都来不及；软线：后续步骤要给 wrapUp 留出时间（第一步不受软线限制）
     if (nowMs > deadline - 1500 || (step > 0 && nowMs > deadline - wrapReserveMs)) {
@@ -584,10 +641,13 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
             return onDelta(text, kind);
           }
         : onDelta;
+      await paceUpstream();
+      if (signal && signal.aborted) return { error: '已停止生成', aborted: true };
       const reqResult = await requestUpstream(env, cfg, {
         deadline,
         timeoutMs: 180000,
         reserveMs: 800,
+        signal: signal || undefined,
         onRetry: (info) => {
           if (retryNoticeShown) return;
           retryNoticeShown = true;
@@ -603,8 +663,10 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
           }
         },
       });
+      lastUpstreamEndAt = Date.now();
 
       if (!reqResult.ok) {
+        if (signal && signal.aborted) return { error: '已停止生成', aborted: true };
         const kind = reqResult.kind;
         if (kind === 'config') return { error: reqResult.error };
         if (kind === 'network') {
@@ -625,6 +687,7 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
             return {
               error: 'API 报错 (429)：上游服务繁忙或触发限流，已自动重试并切换通道仍失败，请稍后再试。'
                 + (reqResult.error ? String(reqResult.error).slice(0, 300) : '')
+                + '（已尝试 ' + (reqResult.attempts || 0) + ' 次；若持续出现，通常是该模型/账号的 TPM·RPM·并发限额不足，可调小 AGENT_CONTEXT_BUDGET、AGENT_MAX_STEPS，或换用负载更低的模型）'
             };
           }
           if (e && e.name === 'UpstreamSSEError') return { error: '上游返回错误：' + (reqResult.error || e.message) };
@@ -641,6 +704,7 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
           return {
             error: 'API 报错 (429)：上游服务繁忙或触发限流，已自动重试并切换通道仍失败，请稍后再试。'
               + (t ? String(t).slice(0, 300) : '')
+              + '（已尝试 ' + (reqResult.attempts || 0) + ' 次；若持续出现，通常是该模型/账号的 TPM·RPM·并发限额不足，可调小 AGENT_CONTEXT_BUDGET、AGENT_MAX_STEPS，或换用负载更低的模型）'
           };
         }
         return { error: 'API 报错 (' + status + ')：' + String(t).slice(0, 500) };
@@ -697,7 +761,9 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
     const accumulatedDup = toolCalls.length > 0 && (sigCount.get(stepSig) || 0) >= 3;
     if (consecutiveDup || accumulatedDup) {
       await rollbackStreamed(msg.forwarded);
-      const wrapEarly = await agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, wrapReserveMs, rollbackStreamed);
+      await paceUpstream();
+      const wrapEarly = await agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, wrapReserveMs, rollbackStreamed, signal);
+      lastUpstreamEndAt = Date.now();
       if (wrapEarly && wrapEarly.text) return { text: wrapEarly.text, usedTools: true, streamed: !!wrapEarly.streamed };
       const prefix = stripDSMLBlocks(assistantText).trim();
       return { text: (prefix ? prefix + '\n\n' : '') + '（检测到重复调用同一工具，已停止以避免空转；请换个问法或补充信息后重试）', usedTools: true };
@@ -924,7 +990,8 @@ async function tgAgentRunLoop(env, tgApi, chatId, targetModelId, messages, tools
     }
   }
 
-  const wrapUp = await agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, wrapReserveMs, rollbackStreamed);
+  await paceUpstream();
+  const wrapUp = await agentWrapUp(env, targetModelId, messages, loopStartIdx, ctxBudget, deadline, onDelta, wrapReserveMs, rollbackStreamed, signal);
   if (wrapUp && wrapUp.text) return { text: wrapUp.text, usedTools: true, streamed: !!wrapUp.streamed };
   const t = stripDSMLBlocks(lastAssistantText());
   const tail = t ? '\n\n已产出：\n' + t : (toolDigest(4) ? '\n\n' + toolDigest(4) : '');

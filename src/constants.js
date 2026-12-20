@@ -19,6 +19,12 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 
 // 应用版本号（/help 显示；发版时同步 package.json 与 README.md 的版本号，
 // CI 会用 npm run check 校验三处一致，防止文档与代码再次脱节）
+// 7.53.0：限流与并发防护（解决「同一 API 其他项目正常、本项目反复 429 Throttling.ServiceOverloaded」）——
+//   1) 429/限流退避基数放大 3 倍（默认 400→1200ms 起，之后 2.4/4.8/8s），不再 400ms 连打 5 次把限流窗口顶满；
+//   2) 客户端断开/点停止/刷新通过 request.signal 真正中止服务端 Agent 循环与在飞上游请求（旧版会在后台继续打上游）；
+//   3) 同一会话的 Agent 轮次按 chatId 串行排队，避免连发消息/刷新重发造成并发上游请求；
+//   4) Agent 多步之间默认留 300ms 间隔（AGENT_STEP_GAP_MS 可调/可关），给上一步流式连接留释放时间；
+//   5) 429 错误文案补充尝试次数与限额提示；新增 test/throttle.test.mjs 6 个回归用例。
 // 7.52.0：全链路提速（详见 PERFORMANCE-ANALYSIS.md）——
 //   1) Web 首页 HTML 渲染缓存 + ETag/304：重复打开页面只回 304（不再重传 19 万字符整页），
 //      模型串不变时整页字符串零拷贝复用；
@@ -269,7 +275,7 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain;charset=UTF-8' };
 //        断点起点修正、流式读取不阻塞、抓取失败语义统一）。
 // 7.5.0：Agent 内核加固（工具并发闸门、预算感知超时、步数感知收束、双保险空转熔断、
 //        历史轮次压缩）+ 工具箱新增 JSON/正则动作 + 全量回归测试。
-const APP_VERSION = '7.52.0';
+const APP_VERSION = '7.53.0';
 const PNG_HEADERS = {
   'Content-Type': 'image/png',
   'Cache-Control': 'public, max-age=86400',

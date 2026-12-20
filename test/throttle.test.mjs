@@ -1,0 +1,185 @@
+// 限流与并发防护回归测试（v7.53.0）：
+//   1) 429 / Throttling.ServiceOverloaded 退避基数放大 3 倍（不再 400ms 连打 5 次）；
+//   2) 调用方取消信号（客户端断开）立刻中止在飞请求且不再重试；
+//   3) 已取消的 Agent 请求不发起任何上游调用；
+//   4) 同一会话并发两轮串行执行，不出现并发上游请求；
+//   5) Agent 多步之间保留 AGENT_STEP_GAP_MS 间隔；
+//   6) Web Agent 客户端断开后不再请求上游。
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { tgAgentChat } from '../src/agent/loop.js';
+import { requestUpstream } from '../src/upstream-client.js';
+import { buildAIRequest, resetChannelConfigCache } from '../src/channel.js';
+import { handleWebAgent } from '../src/web-agent.js';
+
+const THROTTLE_BODY = JSON.stringify({
+  error: {
+    message: 'An error occurred in model serving, error message is: [Too many requests.]',
+    id: '937d79c3-89a7-99d9-a7b4-72cf17730d6d',
+    type: 'Throttling.ServiceOverloaded',
+    code: 'Throttling.ServiceOverloaded',
+  },
+});
+
+const noopTgApi = async () => ({ ok: true, json: async () => ({}) });
+
+function baseEnv(extra) {
+  resetChannelConfigCache();
+  return {
+    API_URL_1: 'https://mock.local/v1/chat/completions',
+    API_KEY_1: 'k1',
+    MODEL_1: 'mock-model:Mock',
+    API_RETRY_BASE_MS: '1',
+    API_RETRY_MAX_WAIT_MS: '20',
+    API_RETRY_JITTER: '0',
+    AGENT_STEP_GAP_MS: '0',
+    ...extra,
+  };
+}
+
+function sse(events) {
+  const body = events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join('') + 'data: [DONE]\n\n';
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+function delta(content) {
+  return { choices: [{ delta: { content } }] };
+}
+
+function toolDelta(index, id, name, args) {
+  return {
+    choices: [{
+      delta: {
+        tool_calls: [{ index, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+      },
+    }],
+  };
+}
+
+async function withFetch(handler, run) {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return handler(String(url), init, calls.length);
+  };
+  try {
+    return await run(calls);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test('限流重试退避基数放大 3 倍（不再短间隔连打）', async () => {
+  const env = baseEnv({ API_RETRY_BASE_MS: '100', API_RETRY_MAX_WAIT_MS: '5000' });
+  const cfg = buildAIRequest(env, 'mock-model', [{ role: 'user', content: 'hi' }], true, []);
+  const infos = [];
+  let n = 0;
+  const r = await requestUpstream(env, cfg, {
+    deadline: Date.now() + 15000,
+    timeoutMs: 2000,
+    onRetry: (info) => infos.push(info),
+    fetchImpl: async () => {
+      n += 1;
+      if (n <= 2) return new Response(THROTTLE_BODY, { status: 429 });
+      return sse([delta('ok')]);
+    },
+  });
+  assert.equal(r.ok, true);
+  assert.ok(infos.length >= 2, '应至少有两次退避等待');
+  assert.ok(infos[0].waitMs >= 300, '首次限流退避应 ≥ 3×base(100)=300ms，实际 ' + infos[0].waitMs);
+  assert.ok(infos[1].waitMs >= 600, '第二次限流退避应 ≥ 600ms，实际 ' + infos[1].waitMs);
+});
+
+test('调用方取消信号立刻中止在飞请求且不再重试', async () => {
+  const env = baseEnv({ API_RETRY_BASE_MS: '50', API_RETRY_MAX_WAIT_MS: '2000' });
+  const cfg = buildAIRequest(env, 'mock-model', [{ role: 'user', content: 'hi' }], true, []);
+  const ac = new AbortController();
+  let calls = 0;
+  const r = await requestUpstream(env, cfg, {
+    deadline: Date.now() + 8000,
+    timeoutMs: 5000,
+    signal: ac.signal,
+    fetchImpl: (url, init) => {
+      calls += 1;
+      return new Promise((_, reject) => {
+        const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        if (init.signal.aborted) { onAbort(); return; }
+        init.signal.addEventListener('abort', onAbort, { once: true });
+        setTimeout(() => ac.abort(), 20);
+      });
+    },
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.aborted, true);
+  assert.equal(calls, 1, '取消后不应继续重试');
+});
+
+test('已取消的 Agent 请求不发起任何上游调用', async () => {
+  const env = baseEnv();
+  await withFetch(async () => sse([delta('不该出现')]), async (calls) => {
+    const ac = new AbortController();
+    ac.abort();
+    const r = await tgAgentChat(env, noopTgApi, 'abort-chat', 'mock-model',
+      [{ role: 'user', content: '你好' }], true, null, { maxRuntimeMs: 30000, signal: ac.signal });
+    assert.equal(r.aborted, true);
+    assert.equal(calls.length, 0, '已取消的请求不应打上游');
+  });
+});
+
+test('同一会话并发两轮串行执行，不出现并发上游请求', async () => {
+  const env = baseEnv();
+  let inFlight = 0;
+  let maxInFlight = 0;
+  await withFetch(async () => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise(r => setTimeout(r, 40));
+    inFlight -= 1;
+    return sse([delta('ok')]);
+  }, async () => {
+    const p1 = tgAgentChat(env, noopTgApi, 'same-chat', 'mock-model',
+      [{ role: 'user', content: '第一条' }], false, null, { maxRuntimeMs: 10000 });
+    const p2 = tgAgentChat(env, noopTgApi, 'same-chat', 'mock-model',
+      [{ role: 'user', content: '第二条' }], false, null, { maxRuntimeMs: 10000 });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.error, undefined, r1.error);
+    assert.equal(r2.error, undefined, r2.error);
+    assert.equal(maxInFlight, 1, '同会话两轮不应并发请求上游');
+  });
+});
+
+test('Agent 多步之间保留 AGENT_STEP_GAP_MS 间隔', async () => {
+  const env = baseEnv({ AGENT_STEP_GAP_MS: '120' });
+  const times = [];
+  await withFetch(async () => {
+    times.push(Date.now());
+    if (times.length === 1) return sse([toolDelta(0, 'c1', 'calculate', { expression: '1+1' })]);
+    return sse([delta('答案是 2')]);
+  }, async (calls) => {
+    const r = await tgAgentChat(env, noopTgApi, 'gap-chat', 'mock-model',
+      [{ role: 'user', content: '算一下 1+1' }], true, null, { maxRuntimeMs: 10000 });
+    assert.equal(r.error, undefined, r.error);
+    assert.ok(String(r.text).includes('答案是 2'), r.text);
+    assert.equal(calls.length, 2);
+    assert.ok(times[1] - times[0] >= 100, '两步上游请求之间应至少间隔约 120ms，实际 ' + (times[1] - times[0]));
+  });
+});
+
+test('Web Agent 客户端已断开时不再请求上游', async () => {
+  const env = baseEnv();
+  await withFetch(async () => sse([delta('不该出现')]), async (calls) => {
+    const ac = new AbortController();
+    ac.abort();
+    const resp = await handleWebAgent(env, {
+      messages: [{ role: 'user', content: '你好' }],
+      session_id: 'web-abort-1',
+    }, {}, ac.signal);
+    const text = await resp.text();
+    assert.equal(calls.length, 0, '客户端已断开不应再打上游');
+    assert.ok(text.includes('data: [DONE]'));
+    assert.ok(!text.includes('agent_error'));
+  });
+});
